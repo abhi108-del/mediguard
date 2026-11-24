@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MediGuard — Patient Records & Vitals</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 760px; margin: 2rem auto; padding: 0 1rem; color: #1a2634; }
+    h1 { margin-bottom: 0.2rem; }
+    .ver { color: #5b7; font-weight: 600; }
+    fieldset { border: 1px solid #cdd; border-radius: 8px; margin: 1rem 0; }
+    legend { font-weight: 600; padding: 0 0.4rem; }
+    label { display: inline-block; min-width: 90px; }
+    input { padding: 0.3rem; margin: 0.2rem 0; }
+    button { padding: 0.45rem 0.9rem; border: 0; border-radius: 6px; background: #2b6; color: #fff; cursor: pointer; }
+    pre { background: #f4f7f7; padding: 0.8rem; border-radius: 8px; overflow-x: auto; }
+  </style>
+</head>
+<body>
+  <h1>MediGuard</h1>
+  <p>Patient Records &amp; Vitals API · build <span id="ver" class="ver">…</span></p>
+
+  <fieldset>
+    <legend>Add patient</legend>
+    <div><label>Name</label><input id="p-name" /></div>
+    <div><label>Age</label><input id="p-age" type="number" /></div>
+    <button onclick="addPatient()">Create</button>
+  </fieldset>
+
+  <fieldset>
+    <legend>Record vitals</legend>
+    <div><label>Patient ID</label><input id="v-id" type="number" /></div>
+    <div><label>Heart rate</label><input id="v-hr" type="number" /></div>
+    <div><label>Systolic</label><input id="v-sys" type="number" /></div>
+    <div><label>Diastolic</label><input id="v-dia" type="number" /></div>
+    <div><label>SpO2</label><input id="v-spo2" type="number" /></div>
+    <button onclick="addVital()">Record</button>
+  </fieldset>
+
+  <fieldset>
+    <legend>View patient</legend>
+    <div><label>Patient ID</label><input id="g-id" type="number" /></div>
+    <button onclick="getPatient()">Fetch</button>
+    <pre id="out">—</pre>
+  </fieldset>
+
+  <script>
+    async function refreshVersion() {
+      const r = await fetch("/version");
+      document.getElementById("ver").textContent = (await r.json()).version;
+    }
+    async function addPatient() {
+      const body = { name: document.getElementById("p-name").value, age: Number(document.getElementById("p-age").value) };
+      const r = await fetch("/patients", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      show(await r.json());
+    }
+    async function addVital() {
+      const id = document.getElementById("v-id").value;
+      const body = {
+        heart_rate: Number(document.getElementById("v-hr").value),
+        systolic: Number(document.getElementById("v-sys").value),
+        diastolic: Number(document.getElementById("v-dia").value),
+        spo2: Number(document.getElementById("v-spo2").value),
+      };
+      const r = await fetch(`/patients/${id}/vitals`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      show(await r.json());
+    }
+    async function getPatient() {
+      const id = document.getElementById("g-id").value;
+      const r = await fetch(`/patients/${id}`);
+      show(await r.json());
+    }
+    function show(data) { document.getElementById("out").textContent = JSON.stringify(data, null, 2); }
+    refreshVersion();
+  </script>
+</body>
+</html>
