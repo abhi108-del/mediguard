@@ -3,75 +3,297 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>MediGuard — Patient Records & Vitals</title>
+  <title>MediGuard — Patient Records &amp; Vitals</title>
   <style>
-    body { font-family: system-ui, sans-serif; max-width: 760px; margin: 2rem auto; padding: 0 1rem; color: #1a2634; }
-    h1 { margin-bottom: 0.2rem; }
-    .ver { color: #5b7; font-weight: 600; }
-    fieldset { border: 1px solid #cdd; border-radius: 8px; margin: 1rem 0; }
-    legend { font-weight: 600; padding: 0 0.4rem; }
-    label { display: inline-block; min-width: 90px; }
-    input { padding: 0.3rem; margin: 0.2rem 0; }
-    button { padding: 0.45rem 0.9rem; border: 0; border-radius: 6px; background: #2b6; color: #fff; cursor: pointer; }
-    pre { background: #f4f7f7; padding: 0.8rem; border-radius: 8px; overflow-x: auto; }
+    :root {
+      --paper: #e9eef0;
+      --surface: #ffffff;
+      --ink: #142230;
+      --muted: #627583;
+      --line: #dde4e8;
+      --navy: #173753;
+      --navy-press: #0f283e;
+      --pulse: #d83a4d;
+      --ok: #137a5c;
+      --field: #f3f6f7;
+      --shadow: 0 1px 2px rgba(20,34,48,.06), 0 8px 24px -16px rgba(20,34,48,.28);
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; }
+    body {
+      font-family: ui-sans-serif, system-ui, "Segoe UI", Roboto, sans-serif;
+      color: var(--ink); background: var(--paper);
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap { max-width: 760px; margin: 0 auto; padding: 1.75rem 1.1rem 4rem; }
+
+    /* Header / identity */
+    .brand { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+    .mark { display: flex; align-items: center; gap: .6rem; }
+    .mark svg { display: block; }
+    .word { font-size: 1.5rem; font-weight: 700; letter-spacing: -.02em; }
+    .word b { color: var(--navy); font-weight: 700; }
+    .build {
+      font-size: .72rem; color: var(--muted); background: var(--surface);
+      border: 1px solid var(--line); border-radius: 999px; padding: .2rem .6rem;
+      font-variant-numeric: tabular-nums;
+    }
+    .tagline { color: var(--muted); font-size: .9rem; margin: .35rem 0 0 2.4rem; }
+    .ecg { width: 100%; height: 34px; margin: .9rem 0 1.4rem; display: block; }
+    .ecg path { fill: none; stroke: var(--pulse); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .ecg .base { stroke: var(--line); stroke-width: 1; }
+
+    /* Cards */
+    .card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 1.15rem 1.25rem; box-shadow: var(--shadow); }
+    .stack > * + * { margin-top: 1rem; }
+    .two { display: grid; grid-template-columns: 1.05fr .95fr; gap: 1rem; }
+    @media (max-width: 580px) { .two { grid-template-columns: 1fr; } }
+    .card h2 { font-size: 1rem; font-weight: 650; margin: 0 0 .25rem; }
+    .hint { color: var(--muted); font-size: .82rem; margin: 0 0 .9rem; }
+
+    /* Fields */
+    label { display: block; font-size: .82rem; color: var(--ink); margin: .75rem 0 .3rem; font-weight: 550; }
+    .units { color: var(--muted); font-weight: 400; }
+    input {
+      width: 100%; padding: .6rem .7rem; background: var(--field); border: 1px solid var(--line);
+      border-radius: 9px; color: var(--ink); font-size: .95rem; font-variant-numeric: tabular-nums;
+      transition: border-color .12s, background .12s;
+    }
+    input::placeholder { color: #9fb0bb; }
+    input:focus { outline: none; border-color: var(--navy); background: #fff; }
+    .fields { display: grid; grid-template-columns: 1fr 1fr; gap: .4rem .8rem; }
+
+    /* Buttons */
+    button { font: inherit; cursor: pointer; border-radius: 9px; padding: .6rem 1.1rem; border: 1px solid transparent; }
+    .primary { background: var(--navy); color: #fff; font-weight: 600; margin-top: 1rem; }
+    .primary:hover { background: var(--navy-press); }
+    .secondary { background: #fff; color: var(--navy); border-color: var(--line); font-weight: 600; margin-top: 1rem; }
+    .secondary:hover { border-color: var(--navy); }
+    .link { background: none; border: 0; color: var(--muted); padding: .3rem .2rem; font-weight: 550; }
+    .link:hover { color: var(--navy); }
+
+    .msg { font-size: .83rem; margin-top: .6rem; min-height: 1.1em; }
+    .msg.err { color: var(--pulse); }
+    .msg.ok { color: var(--ok); }
+
+    /* Patient banner */
+    .banner { display: flex; align-items: center; gap: .85rem; }
+    .avatar {
+      width: 46px; height: 46px; border-radius: 50%; background: var(--navy); color: #fff;
+      display: grid; place-items: center; font-weight: 650; font-size: 1.05rem; flex: none;
+    }
+    .who { flex: 1; min-width: 0; }
+    .who .name { font-size: 1.15rem; font-weight: 650; line-height: 1.2; }
+    .who .meta { display: flex; gap: .5rem; align-items: center; margin-top: .25rem; }
+    .tag { font-size: .76rem; color: var(--navy); background: #eef3f6; border: 1px solid var(--line); border-radius: 999px; padding: .12rem .55rem; font-variant-numeric: tabular-nums; }
+    .who .age { font-size: .82rem; color: var(--muted); }
+
+    /* History */
+    .spark { margin: .2rem 0 1rem; }
+    .spark svg { width: 100%; height: 44px; display: block; }
+    .spark path { fill: none; stroke: var(--pulse); stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+    .spark .lbl { font-size: .72rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+    table { width: 100%; border-collapse: collapse; font-size: .9rem; font-variant-numeric: tabular-nums; }
+    thead th { text-align: left; font-weight: 600; color: var(--muted); font-size: .78rem; padding: 0 .55rem .5rem; }
+    tbody td { padding: .5rem .55rem; border-top: 1px solid var(--line); }
+    tbody tr:first-child td { border-top: 0; }
+    tbody tr.latest td { background: #fdf3f4; }
+    tbody tr.latest td:first-child { box-shadow: inset 3px 0 0 var(--pulse); }
+    .empty { color: var(--muted); font-size: .88rem; padding: .4rem 0; }
+
+    .hidden { display: none; }
+    @media (prefers-reduced-motion: no-preference) {
+      .ecg .trace { stroke-dasharray: 620; stroke-dashoffset: 620; animation: draw 1.6s ease-out forwards; }
+    }
+    @keyframes draw { to { stroke-dashoffset: 0; } }
   </style>
 </head>
 <body>
-  <h1>MediGuard</h1>
-  <p>Patient Records &amp; Vitals API · build <span id="ver" class="ver">…</span></p>
+  <div class="wrap">
+    <div class="brand">
+      <div class="mark">
+        <svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 2.5l7.5 3v5.2c0 4.6-3.1 8.1-7.5 9.6-4.4-1.5-7.5-5-7.5-9.6V5.5z"
+                fill="none" stroke="#173753" stroke-width="1.6" stroke-linejoin="round"/>
+          <path d="M7 12.4h2.1l1.3-3 1.7 5 1.2-2h2.7" fill="none" stroke="#d83a4d" stroke-width="1.6"
+                stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span class="word">Medi<b>Guard</b></span>
+      </div>
+      <span class="build">build <span id="ver">…</span></span>
+    </div>
+    <p class="tagline">Patient records &amp; vitals</p>
 
-  <fieldset>
-    <legend>Add patient</legend>
-    <div><label>Name</label><input id="p-name" /></div>
-    <div><label>Age</label><input id="p-age" type="number" /></div>
-    <button onclick="addPatient()">Create</button>
-  </fieldset>
+    <svg class="ecg" viewBox="0 0 620 34" preserveAspectRatio="none" aria-hidden="true">
+      <path class="base" d="M0 17 H620" />
+      <path class="trace" d="M0 17 H120 l10 0 l8 -11 l10 22 l9 -24 l8 26 l9 -13 H300 l10 0 l8 -9 l9 18 l9 -20 l8 22 l9 -11 H620" />
+    </svg>
 
-  <fieldset>
-    <legend>Record vitals</legend>
-    <div><label>Patient ID</label><input id="v-id" type="number" /></div>
-    <div><label>Heart rate</label><input id="v-hr" type="number" /></div>
-    <div><label>Systolic</label><input id="v-sys" type="number" /></div>
-    <div><label>Diastolic</label><input id="v-dia" type="number" /></div>
-    <div><label>SpO2</label><input id="v-spo2" type="number" /></div>
-    <button onclick="addVital()">Record</button>
-  </fieldset>
+    <!-- Screen 1: choose a record -->
+    <section id="landing" class="two">
+      <div class="card">
+        <h2>Start a new record</h2>
+        <p class="hint">Register a patient to begin charting vitals.</p>
+        <label>Full name</label>
+        <input id="n-name" placeholder="Asha Rao" autocomplete="off" />
+        <label>Age <span class="units">years</span></label>
+        <input id="n-age" type="number" min="0" max="130" placeholder="34" />
+        <button class="primary" onclick="createPatient()">Create record</button>
+        <div id="n-msg" class="msg"></div>
+      </div>
 
-  <fieldset>
-    <legend>View patient</legend>
-    <div><label>Patient ID</label><input id="g-id" type="number" /></div>
-    <button onclick="getPatient()">Fetch</button>
-    <pre id="out">—</pre>
-  </fieldset>
+      <div class="card">
+        <h2>Open a record</h2>
+        <p class="hint">Already registered? Enter the patient ID.</p>
+        <label>Patient ID</label>
+        <input id="e-id" type="number" min="1" placeholder="1" />
+        <button class="secondary" onclick="openPatient()">Open record</button>
+        <div id="e-msg" class="msg"></div>
+      </div>
+    </section>
+
+    <!-- Screen 2: patient dashboard -->
+    <section id="dashboard" class="stack hidden">
+      <div class="card banner">
+        <div class="avatar" id="pat-initials"></div>
+        <div class="who">
+          <div class="name" id="pat-name"></div>
+          <div class="meta">
+            <span class="tag" id="pat-id"></span>
+            <span class="age" id="pat-age"></span>
+          </div>
+        </div>
+        <button class="link" onclick="switchPatient()">Switch patient</button>
+      </div>
+
+      <div class="card">
+        <h2>Record vitals</h2>
+        <p class="hint">Enter a reading and save it to this patient's chart.</p>
+        <div class="fields">
+          <div><label>Heart rate <span class="units">bpm</span></label><input id="v-hr" type="number" /></div>
+          <div><label>SpO₂ <span class="units">%</span></label><input id="v-spo2" type="number" /></div>
+          <div><label>Systolic <span class="units">mmHg</span></label><input id="v-sys" type="number" /></div>
+          <div><label>Diastolic <span class="units">mmHg</span></label><input id="v-dia" type="number" /></div>
+        </div>
+        <button class="primary" onclick="recordVitals()">Save reading</button>
+        <div id="v-msg" class="msg"></div>
+      </div>
+
+      <div class="card">
+        <h2>Vitals history</h2>
+        <div id="spark" class="spark"></div>
+        <div id="history"></div>
+      </div>
+    </section>
+  </div>
 
   <script>
-    async function refreshVersion() {
-      const r = await fetch("/version");
-      document.getElementById("ver").textContent = (await r.json()).version;
+    let current = null;
+    const $ = (id) => document.getElementById(id);
+    const note = (el, cls, text) => { el.className = "msg " + cls; el.textContent = text; };
+
+    function initials(name) {
+      const parts = name.trim().split(/\s+/).slice(0, 2);
+      return parts.map((p) => p[0].toUpperCase()).join("");
     }
-    async function addPatient() {
-      const body = { name: document.getElementById("p-name").value, age: Number(document.getElementById("p-age").value) };
-      const r = await fetch("/patients", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-      show(await r.json());
+
+    async function createPatient() {
+      const name = $("n-name").value.trim();
+      if (!name || !$("n-age").value) return note($("n-msg"), "err", "Enter a name and age to begin.");
+      const r = await fetch("/patients", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, age: Number($("n-age").value) }),
+      });
+      if (!r.ok) return note($("n-msg"), "err", "Couldn't create the record. Check the age is 0–130.");
+      const p = await r.json();
+      enter(p);
     }
-    async function addVital() {
-      const id = document.getElementById("v-id").value;
-      const body = {
-        heart_rate: Number(document.getElementById("v-hr").value),
-        systolic: Number(document.getElementById("v-sys").value),
-        diastolic: Number(document.getElementById("v-dia").value),
-        spo2: Number(document.getElementById("v-spo2").value),
-      };
-      const r = await fetch(`/patients/${id}/vitals`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-      show(await r.json());
-    }
-    async function getPatient() {
-      const id = document.getElementById("g-id").value;
+
+    async function openPatient() {
+      const id = $("e-id").value;
+      if (!id) return note($("e-msg"), "err", "Enter a patient ID to open a record.");
       const r = await fetch(`/patients/${id}`);
-      show(await r.json());
+      if (r.status === 404) return note($("e-msg"), "err", "No record with that ID. Check the number, or start a new record.");
+      if (!r.ok) return note($("e-msg"), "err", "Couldn't open the record. Try again.");
+      enter(await r.json());
     }
-    function show(data) { document.getElementById("out").textContent = JSON.stringify(data, null, 2); }
-    refreshVersion();
+
+    function enter(p) {
+      current = p;
+      $("pat-initials").textContent = initials(p.name);
+      $("pat-name").textContent = p.name;
+      $("pat-id").textContent = "ID " + p.id;
+      $("pat-age").textContent = p.age + " years";
+      $("landing").classList.add("hidden");
+      $("dashboard").classList.remove("hidden");
+      ["v-hr", "v-spo2", "v-sys", "v-dia"].forEach((i) => ($(i).value = ""));
+      note($("v-msg"), "", "");
+      renderHistory(p.vitals || []);
+    }
+
+    function switchPatient() {
+      current = null;
+      $("dashboard").classList.add("hidden");
+      $("landing").classList.remove("hidden");
+      ["n-name", "n-age", "e-id"].forEach((i) => ($(i).value = ""));
+      note($("n-msg"), "", ""); note($("e-msg"), "", "");
+    }
+
+    async function recordVitals() {
+      const body = {
+        heart_rate: Number($("v-hr").value), systolic: Number($("v-sys").value),
+        diastolic: Number($("v-dia").value), spo2: Number($("v-spo2").value),
+      };
+      const r = await fetch(`/patients/${current.id}/vitals`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!r.ok) return note($("v-msg"), "err", "Check the values — SpO₂ is 0–100, heart rate 0–300.");
+      note($("v-msg"), "ok", "Reading saved to chart.");
+      ["v-hr", "v-spo2", "v-sys", "v-dia"].forEach((i) => ($(i).value = ""));
+      const p = await (await fetch(`/patients/${current.id}`)).json();
+      renderHistory(p.vitals);
+    }
+
+    function sparkline(vitals) {
+      if (vitals.length < 2) return "";
+      const hr = vitals.map((v) => v.heart_rate);
+      const min = Math.min(...hr), max = Math.max(...hr), span = max - min || 1;
+      const W = 620, H = 38, pad = 3;
+      const pts = hr.map((h, i) => {
+        const x = (i / (hr.length - 1)) * (W - pad * 2) + pad;
+        const y = H - pad - ((h - min) / span) * (H - pad * 2);
+        return `${x.toFixed(1)} ${y.toFixed(1)}`;
+      });
+      return `<div class="lbl">Heart rate trend · ${min}–${max} bpm</div>
+        <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><path d="M${pts.join(" L")}" /></svg>`;
+    }
+
+    function renderHistory(vitals) {
+      const v = [...vitals].reverse();
+      $("spark").innerHTML = sparkline(vitals);
+      if (v.length === 0) {
+        $("history").innerHTML = '<p class="empty">No readings yet. Record the first set of vitals above.</p>';
+        return;
+      }
+      const rows = v.map((x, i) => `
+        <tr class="${i === 0 ? "latest" : ""}">
+          <td>${new Date(x.recorded_at).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}</td>
+          <td>${x.heart_rate}</td>
+          <td>${x.systolic}/${x.diastolic}</td>
+          <td>${x.spo2}%</td>
+        </tr>`).join("");
+      $("history").innerHTML = `
+        <table>
+          <thead><tr><th>Recorded</th><th>Heart rate</th><th>Blood pressure</th><th>SpO₂</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>`;
+    }
+
+    (async () => {
+      const r = await fetch("/version");
+      $("ver").textContent = r.ok ? (await r.json()).version : "?";
+    })();
   </script>
 </body>
 </html>
