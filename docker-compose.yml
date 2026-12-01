@@ -16,7 +16,9 @@ services:
       retries: 10
 
   api:
-    build: .
+    build:
+      context: .
+      target: runtime
     environment:
       DATABASE_URL: postgresql+psycopg2://mediguard:devpassword@db:5432/mediguard
       BUILD_VERSION: local

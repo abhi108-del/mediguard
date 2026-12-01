@@ -49,6 +49,21 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
+## CI pipeline (Phase 2 — Jenkins)
+
+`Jenkinsfile` runs on every new commit to `main` (Poll SCM, every ~2 min):
+
+| Stage | What it does |
+|---|---|
+| Checkout | pulls the repo |
+| Test | builds the Dockerfile's `test` stage and runs pytest in it; any failure stops the pipeline; JUnit report shown in Jenkins |
+| Build image | builds the `runtime` stage as `2023108/mediguard:<build#>` with `BUILD_VERSION=<build#>` baked in |
+| Smoke test | starts the image and checks `/version` returns the new build number |
+| Push | pushes `:<build#>` and `:latest` to Docker Hub |
+
+The Dockerfile is multi-stage: `test` (dev deps + tests, CI only) and `runtime`
+(app only, non-root) — test code never ships in the deployed image.
+
 ## Repository layout
 
 ```
@@ -59,7 +74,8 @@ app/              FastAPI application
   version.py      BUILD_VERSION from env
   static/         web page
 tests/            pytest API tests
-Dockerfile        non-root image, healthcheck
+Dockerfile        multi-stage: test (CI) + runtime (non-root, healthcheck)
+Jenkinsfile       CI pipeline: test -> build -> smoke test -> push
 docker-compose.yml  api + postgres for local dev
 requirements*.txt
 ROADMAP.md        full phase-by-phase build plan
