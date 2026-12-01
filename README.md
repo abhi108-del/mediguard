@@ -60,6 +60,7 @@ pytest
 | Build image | builds the `runtime` stage as `2023108/mediguard:<build#>` with `BUILD_VERSION=<build#>` baked in |
 | Smoke test | starts the image and checks `/version` returns the new build number |
 | Push | pushes `:<build#>` and `:latest` to Docker Hub |
+| Deploy | runs the Ansible `app_deploy` role: rolls the Kubernetes deployment to `:<build#>`, waits for the rollout, verifies `/version` |
 
 The Dockerfile is multi-stage: `test` (dev deps + tests, CI only) and `runtime`
 (app only, non-root) — test code never ships in the deployed image.
@@ -75,11 +76,13 @@ app/              FastAPI application
   static/         web page
 tests/            pytest API tests
 Dockerfile        multi-stage: test (CI) + runtime (non-root, healthcheck)
-Jenkinsfile       CI pipeline: test -> build -> smoke test -> push
+Jenkinsfile       CI/CD pipeline: test -> build -> smoke test -> push -> deploy
+k8s/              Kubernetes manifests (namespace, postgres, api + service)
+ansible/          deploy playbook + app_deploy role (run by Jenkins)
+ci/               install-jenkins-tools.sh (kubectl + Ansible inside Jenkins)
 docker-compose.yml  api + postgres for local dev
 requirements*.txt
 ROADMAP.md        full phase-by-phase build plan
 ```
 
 See `ROADMAP.md` for the full pipeline build plan (Jenkins, Kubernetes, Ansible, Vault, ELK, DevSecOps gate).
-

@@ -1,5 +1,6 @@
 // MediGuard CI pipeline — Phase 2
 // Checkout -> Test (pytest in a container) -> Build image -> Smoke test -> Push to Docker Hub
+//   -> Deploy to Kubernetes (Ansible)
 //
 // Jenkins runs as a Docker container that drives the host's Docker through the
 // mounted socket, so every step here uses `docker` rather than a local Python.
@@ -99,6 +100,19 @@ pipeline {
                         echo "$DH_PASS" | docker login -u "$DH_USER" --password-stdin
                         docker push "$IMAGE:$TAG"
                         docker push "$IMAGE:latest"
+                    '''
+                }
+            }
+        }
+
+        stage('Deploy') {
+            steps {
+                // Ansible rolls the Kubernetes deployment to the image just pushed,
+                // waits for the rollout, and checks /version matches this build.
+                withCredentials([file(credentialsId: 'kubeconfig-minikube', variable: 'KUBECONFIG')]) {
+                    sh '''
+                        cd ansible
+                        ansible-playbook deploy.yml -e image_tag="$TAG"
                     '''
                 }
             }

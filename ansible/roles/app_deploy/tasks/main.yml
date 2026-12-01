@@ -1,0 +1,61 @@
+# app_deploy: apply the manifests in k8s/, roll the API to the new image,
+# wait for the rollout, and prove the new version is the one serving.
+# Every task is idempotent: re-running with the same tag changes nothing.
+
+- name: Ensure the namespace exists
+  kubernetes.core.k8s:
+    state: present
+    src: "{{ manifests_dir }}/namespace.yaml"
+
+- name: Apply database credentials and PostgreSQL
+  kubernetes.core.k8s:
+    state: present
+    src: "{{ manifests_dir }}/{{ item }}"
+  loop:
+    - postgres-secret.yaml
+    - postgres.yaml
+
+- name: Wait for PostgreSQL to be ready
+  ansible.builtin.command:
+    argv: [kubectl, rollout, status, deployment/postgres, -n, "{{ namespace }}", "--timeout={{ rollout_timeout }}"]
+  changed_when: false
+
+# k8s/api.yaml stays the single source of truth; only the image tag is swapped.
+- name: Render the API manifest with image {{ image_repo }}:{{ image_tag }}
+  ansible.builtin.set_fact:
+    api_manifest: >-
+      {{ lookup('ansible.builtin.file', manifests_dir ~ '/api.yaml')
+         | regex_replace('image: ' ~ image_repo ~ ':[A-Za-z0-9._-]+', 'image: ' ~ image_repo ~ ':' ~ image_tag)
+         | from_yaml_all | list }}
+
+- name: Deploy the API (rolling update, zero downtime)
+  kubernetes.core.k8s:
+    state: present
+    definition: "{{ api_manifest }}"
+
+- name: Wait for the rollout to finish
+  ansible.builtin.command:
+    argv: [kubectl, rollout, status, deployment/mediguard-api, -n, "{{ namespace }}", "--timeout={{ rollout_timeout }}"]
+  changed_when: false
+
+- name: Ask the running API which version it is
+  ansible.builtin.command:
+    argv:
+      - kubectl
+      - exec
+      - -n
+      - "{{ namespace }}"
+      - deploy/mediguard-api
+      - --
+      - python
+      - -c
+      - "import urllib.request,json; print(json.load(urllib.request.urlopen('http://localhost:8000/version'))['version'])"
+  register: live_version
+  changed_when: false
+
+- name: Verify the new version is live
+  ansible.builtin.assert:
+    that:
+      - live_version.stdout | trim == image_tag | string
+    fail_msg: "Expected version {{ image_tag }} but the cluster is serving {{ live_version.stdout | trim }}"
+    success_msg: "MediGuard {{ image_repo }}:{{ image_tag }} is live in namespace {{ namespace }}"
