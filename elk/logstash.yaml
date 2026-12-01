@@ -1,0 +1,106 @@
+# Logstash: receives log lines from Filebeat, parses the API's JSON access logs
+# into fields (mediguard.ep, .status, .latency_ms, .version ...), drops the
+# Kubernetes health-probe noise, and writes to Elasticsearch.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: logstash-pipeline
+  namespace: logging
+data:
+  mediguard.conf: |
+    input {
+      beats { port => 5044 }
+    }
+
+    filter {
+      if [kubernetes][labels][app] == "mediguard-api" {
+        json {
+          source => "message"
+          target => "mediguard"
+          skip_on_invalid_json => true
+        }
+        if [mediguard][ep] == "/health" {
+          drop { }                       # liveness/readiness probes every few seconds
+        }
+        if [mediguard][ts] {
+          date {
+            match  => ["[mediguard][ts]", "ISO8601"]
+            target => "@timestamp"
+          }
+          mutate { add_tag => ["access_log"] }
+        }
+      }
+    }
+
+    output {
+      elasticsearch {
+        hosts => ["http://elasticsearch:9200"]
+        index => "mediguard-logs-%{+YYYY.MM.dd}"
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: logstash
+  namespace: logging
+  labels:
+    app: logstash
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: logstash
+  template:
+    metadata:
+      labels:
+        app: logstash
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+      containers:
+        - name: logstash
+          image: docker.elastic.co/logstash/logstash:8.17.0
+          ports:
+            - containerPort: 5044
+            - containerPort: 9600
+          env:
+            - name: LS_JAVA_OPTS
+              value: "-Xms256m -Xmx256m"
+            - name: XPACK_MONITORING_ENABLED
+              value: "false"
+          securityContext:
+            allowPrivilegeEscalation: false
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 9600
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          volumeMounts:
+            - name: pipeline
+              mountPath: /usr/share/logstash/pipeline
+      volumes:
+        - name: pipeline
+          configMap:
+            name: logstash-pipeline
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: logstash
+  namespace: logging
+spec:
+  selector:
+    app: logstash
+  ports:
+    - port: 5044
+      targetPort: 5044

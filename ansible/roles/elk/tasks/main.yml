@@ -1,0 +1,34 @@
+# elk: deploy the logging stack into the "logging" namespace in dependency
+# order (Elasticsearch -> Logstash -> Kibana -> Filebeat), waiting for each.
+# Idempotent: re-running changes nothing if the stack is already up.
+
+- name: Ensure the logging namespace exists
+  kubernetes.core.k8s:
+    state: present
+    src: "{{ elk_manifests_dir }}/namespace.yaml"
+
+- name: Deploy Elasticsearch, Logstash, Kibana and Filebeat
+  kubernetes.core.k8s:
+    state: present
+    src: "{{ elk_manifests_dir }}/{{ item.file }}"
+  loop:
+    - { name: Elasticsearch, file: elasticsearch.yaml }
+    - { name: Logstash,      file: logstash.yaml }
+    - { name: Kibana,        file: kibana.yaml }
+    - { name: Filebeat,      file: filebeat.yaml }
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Wait for each component to be ready
+  ansible.builtin.command:
+    argv: [kubectl, rollout, status, "{{ item }}", -n, "{{ elk_namespace }}", "--timeout={{ elk_rollout_timeout }}"]
+  changed_when: false
+  loop:
+    - deployment/elasticsearch
+    - deployment/logstash
+    - deployment/kibana
+    - daemonset/filebeat
+
+- name: Logging stack is up
+  ansible.builtin.debug:
+    msg: "ELK is running in namespace {{ elk_namespace }}. Open Kibana with: kubectl port-forward -n {{ elk_namespace }} svc/kibana 5601:5601"

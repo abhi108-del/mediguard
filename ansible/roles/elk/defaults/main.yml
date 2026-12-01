@@ -1,0 +1,3 @@
+elk_namespace: logging
+elk_manifests_dir: "{{ playbook_dir }}/../elk"
+elk_rollout_timeout: 600s     # first start pulls ~3 GB of Elastic images

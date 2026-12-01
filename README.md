@@ -65,6 +65,18 @@ pytest
 The Dockerfile is multi-stage: `test` (dev deps + tests, CI only) and `runtime`
 (app only, non-root) — test code never ships in the deployed image.
 
+## Logging (Phase 3c — ELK)
+
+Filebeat (DaemonSet) tails every pod log in the `mediguard` namespace →
+Logstash parses the API's JSON access logs into `mediguard.*` fields and drops
+health-probe noise → Elasticsearch (`mediguard-logs-*`) → Kibana dashboard
+(requests over time, status codes, latency, build version).
+
+```bash
+cd ansible && ansible-playbook elk.yml          # deploy the stack (once)
+kubectl port-forward -n logging svc/kibana 5601:5601
+```
+
 ## Repository layout
 
 ```
@@ -80,6 +92,8 @@ Jenkinsfile       CI/CD pipeline: test -> build -> smoke test -> push -> deploy
 k8s/              Kubernetes manifests (namespace, postgres, api + service)
 ansible/          deploy playbook + app_deploy role (run by Jenkins)
 ci/               install-jenkins-tools.sh (kubectl + Ansible inside Jenkins)
+elk/              Elasticsearch, Logstash, Kibana, Filebeat (namespace: logging)
+scripts/          generate-traffic.sh (sample requests for the dashboard)
 docker-compose.yml  api + postgres for local dev
 requirements*.txt
 ROADMAP.md        full phase-by-phase build plan

@@ -17,7 +17,7 @@
 
 - name: Wait for PostgreSQL to be ready
   ansible.builtin.command:
-    argv: [kubectl, rollout, status, deployment/postgres, -n, "{{ namespace }}", "--timeout={{ rollout_timeout }}"]
+    argv: [kubectl, rollout, status, deployment/postgres, -n, "{{ k8s_namespace }}", "--timeout={{ rollout_timeout }}"]
   changed_when: false
 
 # k8s/api.yaml stays the single source of truth; only the image tag is swapped.
@@ -35,7 +35,7 @@
 
 - name: Wait for the rollout to finish
   ansible.builtin.command:
-    argv: [kubectl, rollout, status, deployment/mediguard-api, -n, "{{ namespace }}", "--timeout={{ rollout_timeout }}"]
+    argv: [kubectl, rollout, status, deployment/mediguard-api, -n, "{{ k8s_namespace }}", "--timeout={{ rollout_timeout }}"]
   changed_when: false
 
 - name: Ask the running API which version it is
@@ -44,7 +44,7 @@
       - kubectl
       - exec
       - -n
-      - "{{ namespace }}"
+      - "{{ k8s_namespace }}"
       - deploy/mediguard-api
       - --
       - python
@@ -58,4 +58,4 @@
     that:
       - live_version.stdout | trim == image_tag | string
     fail_msg: "Expected version {{ image_tag }} but the cluster is serving {{ live_version.stdout | trim }}"
-    success_msg: "MediGuard {{ image_repo }}:{{ image_tag }} is live in namespace {{ namespace }}"
+    success_msg: "MediGuard {{ image_repo }}:{{ image_tag }} is live in namespace {{ k8s_namespace }}"
