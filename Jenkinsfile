@@ -1,6 +1,7 @@
 // MediGuard CI pipeline — Phase 2
 // Checkout -> Test (pytest in a container) -> Build image -> Smoke test -> Push to Docker Hub
 //   -> Deploy to Kubernetes (Ansible)
+// Build image is followed by a parallel Security scan (Bandit + Trivy) that gates Push/Deploy.
 //
 // Jenkins runs as a Docker container that drives the host's Docker through the
 // mounted socket, so every step here uses `docker` rather than a local Python.
@@ -24,6 +25,10 @@ pipeline {
         TEST_IMAGE = "mediguard-test:${env.BUILD_NUMBER}"
         TEST_CTR   = "mg-test-${env.BUILD_NUMBER}"
         SMOKE_CTR  = "mg-smoke-${env.BUILD_NUMBER}"
+        BANDIT_CTR = "mg-bandit-${env.BUILD_NUMBER}"
+        // Pinned on purpose: Trivy 0.69.4-0.69.6 and `latest` were hijacked in
+        // March 2026 (GHSA-69fq-xp46-6x23). 0.69.3 is named safe by the advisory.
+        TRIVY      = "aquasec/trivy:0.69.3"
     }
 
     stages {
@@ -63,6 +68,61 @@ pipeline {
                         --build-arg BUILD_VERSION="$TAG" \
                         -t "$IMAGE:$TAG" -t "$IMAGE:latest" .
                 '''
+            }
+        }
+
+        stage('Security scan') {
+            // Security gate: nothing below this stage (push, deploy) runs if
+            // either scanner finds a HIGH/CRITICAL problem.
+            parallel {
+                stage('SAST: Bandit') {
+                    steps {
+                        // Static analysis of our Python source. Full report kept as an
+                        // artifact; the build fails on any HIGH-severity finding.
+                        sh '''
+                            docker run --name "$BANDIT_CTR" "$TEST_IMAGE" sh -c '
+                                mkdir -p reports
+                                bandit -r app -f html -o reports/bandit.html --exit-zero
+                                bandit -r app -lll -ii
+                            '
+                        '''
+                    }
+                    post {
+                        always {
+                            sh '''
+                                mkdir -p reports
+                                docker cp "$BANDIT_CTR":/app/reports/bandit.html reports/bandit.html || true
+                                docker rm -f "$BANDIT_CTR" || true
+                            '''
+                        }
+                    }
+                }
+                stage('Image scan: Trivy') {
+                    steps {
+                        // Scans the built image (OS packages + Python libraries) for known
+                        // CVEs. Full table kept as an artifact; the build fails on any
+                        // HIGH/CRITICAL vulnerability that has a fix available.
+                        sh '''
+                            mkdir -p reports
+                            docker run --rm \
+                                -v /var/run/docker.sock:/var/run/docker.sock \
+                                -v trivy-cache:/root/.cache/ \
+                                "$TRIVY" image --scanners vuln --format table \
+                                "$IMAGE:$TAG" > reports/trivy.txt
+                            docker run --rm \
+                                -v /var/run/docker.sock:/var/run/docker.sock \
+                                -v trivy-cache:/root/.cache/ \
+                                "$TRIVY" image --scanners vuln --ignore-unfixed \
+                                --severity HIGH,CRITICAL --exit-code 1 \
+                                "$IMAGE:$TAG"
+                        '''
+                    }
+                }
+            }
+            post {
+                always {
+                    archiveArtifacts artifacts: 'reports/bandit.html, reports/trivy.txt', allowEmptyArchive: true
+                }
             }
         }
 

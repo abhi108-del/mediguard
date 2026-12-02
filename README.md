@@ -58,6 +58,7 @@ pytest
 | Checkout | pulls the repo |
 | Test | builds the Dockerfile's `test` stage and runs pytest in it; any failure stops the pipeline; JUnit report shown in Jenkins |
 | Build image | builds the `runtime` stage as `2023108/mediguard:<build#>` with `BUILD_VERSION=<build#>` baked in |
+| Security scan | in parallel: **Bandit** (SAST on `app/`, fails on HIGH severity) and **Trivy 0.69.3** (image CVE scan, fails on fixable HIGH/CRITICAL); reports archived as build artifacts |
 | Smoke test | starts the image and checks `/version` returns the new build number |
 | Push | pushes `:<build#>` and `:latest` to Docker Hub |
 | Deploy | runs the Ansible `app_deploy` role: rolls the Kubernetes deployment to `:<build#>`, waits for the rollout, verifies `/version` |
@@ -88,7 +89,7 @@ app/              FastAPI application
   static/         web page
 tests/            pytest API tests
 Dockerfile        multi-stage: test (CI) + runtime (non-root, healthcheck)
-Jenkinsfile       CI/CD pipeline: test -> build -> smoke test -> push -> deploy
+Jenkinsfile       CI/CD pipeline: test -> build -> scan -> smoke test -> push -> deploy
 k8s/              Kubernetes manifests (namespace, postgres, api + service)
 ansible/          deploy playbook + app_deploy role (run by Jenkins)
 ci/               install-jenkins-tools.sh (kubectl + Ansible inside Jenkins)
