@@ -1,19 +1,21 @@
-# app_deploy: apply the manifests in k8s/, roll the API to the new image,
-# wait for the rollout, and prove the new version is the one serving.
-# Every task is idempotent: re-running with the same tag changes nothing.
+# app_deploy: load the database credentials from Vault, apply the manifests in
+# k8s/, roll the API to the new image, wait for the rollout, and prove the new
+# version is the one serving.
 
 - name: Ensure the namespace exists
   kubernetes.core.k8s:
     state: present
     src: "{{ manifests_dir }}/namespace.yaml"
 
-- name: Apply database credentials and PostgreSQL
+# The credentials are never stored in Git: they are read from Vault on every
+# deploy and written into the postgres-credentials Secret.
+- name: Load the database credentials from Vault
+  ansible.builtin.include_tasks: db_credentials.yml
+
+- name: Apply PostgreSQL
   kubernetes.core.k8s:
     state: present
-    src: "{{ manifests_dir }}/{{ item }}"
-  loop:
-    - postgres-secret.yaml
-    - postgres.yaml
+    src: "{{ manifests_dir }}/postgres.yaml"
 
 - name: Wait for PostgreSQL to be ready
   ansible.builtin.command:
@@ -23,10 +25,19 @@
 # k8s/api.yaml stays the single source of truth; only the image tag is swapped.
 - name: Render the API manifest with image {{ image_repo }}:{{ image_tag }}
   ansible.builtin.set_fact:
-    api_manifest: >-
+    api_docs: >-
       {{ lookup('ansible.builtin.file', manifests_dir ~ '/api.yaml')
          | regex_replace('image: ' ~ image_repo ~ ':[A-Za-z0-9._-]+', 'image: ' ~ image_repo ~ ':' ~ image_tag)
          | from_yaml_all | list }}
+
+# Stamping the credentials version on the pod template means a password
+# rotation in Vault automatically rolls the API pods onto the new password.
+- name: Stamp the pod template with the credentials version ({{ db_credentials_version }})
+  ansible.builtin.set_fact:
+    api_manifest: >-
+      {{ [api_docs[0] | combine({'spec': {'template': {'metadata': {'annotations':
+            {'mediguard.io/db-credentials-version': db_credentials_version}}}}}, recursive=True)]
+         + api_docs[1:] }}
 
 - name: Deploy the API (rolling update, zero downtime)
   kubernetes.core.k8s:

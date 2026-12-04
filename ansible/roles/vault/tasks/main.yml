@@ -1,0 +1,294 @@
+# vault: run HashiCorp Vault in the cluster and make it the single source of
+# truth for MediGuard's database credentials.
+#
+#   1. deploy Vault and wait for it          5. ensure the read-only deploy policy + token
+#   2. initialise it (first run only)        6. create or rotate the DB password
+#   3. unseal it (after every restart)       7. sync it to Kubernetes, roll the API
+#   4. enable the KV v2 secrets engine       8. self-test least privilege + DB access
+#
+# Every step is idempotent: on a healthy, unsealed Vault a re-run changes nothing.
+
+# ---------- 1. deploy ----------
+- name: Deploy Vault
+  kubernetes.core.k8s:
+    state: present
+    src: "{{ vault_manifest }}"
+
+- name: Wait for the Vault server to answer
+  ansible.builtin.command:
+    argv: [kubectl, rollout, status, deployment/vault, -n, "{{ vault_namespace }}", "--timeout={{ vault_rollout_timeout }}"]
+  changed_when: false
+
+- name: Make sure the private bootstrap folder exists (0700)
+  ansible.builtin.file:
+    path: "{{ vault_local_dir }}"
+    state: directory
+    mode: "0700"
+
+# ---------- 2. initialise (first run only) ----------
+- name: Ask Vault whether it is initialised
+  ansible.builtin.uri:
+    url: "{{ vault_addr }}/v1/sys/init"
+  register: vault_init_status
+  until: vault_init_status.status == 200
+  retries: 10
+  delay: 3
+
+- name: Initialise Vault (one unseal key, kept off the cluster)
+  ansible.builtin.uri:
+    url: "{{ vault_addr }}/v1/sys/init"
+    method: PUT
+    body_format: json
+    body: { secret_shares: 1, secret_threshold: 1 }
+  register: vault_init_result
+  when: not vault_init_status.json.initialized
+  no_log: true
+
+- name: Save the unseal key and root token to {{ vault_init_file }} (0600)
+  ansible.builtin.copy:
+    content: "{{ vault_init_result.json | to_nice_json }}"
+    dest: "{{ vault_init_file }}"
+    mode: "0600"
+  when: not vault_init_status.json.initialized
+  no_log: true
+
+- name: Load the bootstrap material
+  ansible.builtin.set_fact:
+    vault_unseal_key: "{{ (lookup('ansible.builtin.file', vault_init_file) | from_json).keys_base64[0] }}"
+    vault_root_token: "{{ (lookup('ansible.builtin.file', vault_init_file) | from_json).root_token }}"
+  no_log: true
+
+# ---------- 3. unseal ----------
+- name: Check whether Vault is sealed
+  ansible.builtin.uri:
+    url: "{{ vault_addr }}/v1/sys/seal-status"
+  register: vault_seal
+
+- name: Unseal Vault
+  ansible.builtin.uri:
+    url: "{{ vault_addr }}/v1/sys/unseal"
+    method: PUT
+    body_format: json
+    body: { key: "{{ vault_unseal_key }}" }
+  when: vault_seal.json.sealed
+  no_log: true
+
+# ---------- 4. secrets engine ----------
+- name: List secrets engines
+  ansible.builtin.uri:
+    url: "{{ vault_addr }}/v1/sys/mounts"
+    headers: { X-Vault-Token: "{{ vault_root_token }}" }
+  register: vault_mounts
+  no_log: true
+
+- name: Enable the KV v2 secrets engine at secret/
+  ansible.builtin.uri:
+    url: "{{ vault_addr }}/v1/sys/mounts/secret"
+    method: POST
+    headers: { X-Vault-Token: "{{ vault_root_token }}" }
+    body_format: json
+    body: { type: kv, options: { version: "2" } }
+    status_code: [200, 204]
+  when: "'secret/' not in (vault_mounts.json.data | default(vault_mounts.json))"
+  no_log: true
+
+# ---------- 5. least-privilege deploy access ----------
+- name: Write the read-only deploy policy ({{ vault_deploy_policy }})
+  ansible.builtin.uri:
+    url: "{{ vault_addr }}/v1/sys/policies/acl/{{ vault_deploy_policy }}"
+    method: PUT
+    headers: { X-Vault-Token: "{{ vault_root_token }}" }
+    body_format: json
+    body:
+      policy: |
+        # Deploys may read MediGuard secrets and nothing else.
+        path "secret/data/mediguard/*" {
+          capabilities = ["read"]
+        }
+    status_code: [200, 204]
+  changed_when: false
+  no_log: true
+
+- name: Check whether the saved deploy token is still valid
+  ansible.builtin.uri:
+    url: "{{ vault_addr }}/v1/auth/token/lookup-self"
+    headers: { X-Vault-Token: "{{ lookup('ansible.builtin.file', vault_deploy_token_file, errors='ignore') | default('none', true) | trim }}" }
+    status_code: [200, 403]
+  register: vault_deploy_token_check
+  no_log: true
+
+- name: Create a read-only deploy token (for Jenkins and local deploys)
+  ansible.builtin.uri:
+    url: "{{ vault_addr }}/v1/auth/token/create-orphan"
+    method: POST
+    headers: { X-Vault-Token: "{{ vault_root_token }}" }
+    body_format: json
+    body:
+      policies: ["{{ vault_deploy_policy }}"]
+      ttl: "{{ vault_deploy_token_ttl }}"
+      renewable: true
+      display_name: mediguard-deploy
+  register: vault_new_deploy_token
+  when: vault_deploy_token_check.status != 200
+  no_log: true
+
+- name: Save the deploy token to {{ vault_deploy_token_file }} (0600)
+  ansible.builtin.copy:
+    content: "{{ vault_new_deploy_token.json.auth.client_token }}"
+    dest: "{{ vault_deploy_token_file }}"
+    mode: "0600"
+  when: vault_deploy_token_check.status != 200
+  no_log: true
+
+- name: Remind to update the Jenkins credential
+  ansible.builtin.debug:
+    msg: >-
+      A NEW deploy token was created. Put the contents of {{ vault_deploy_token_file }}
+      into the Jenkins credential 'vault-deploy-token' (Secret text).
+  when: vault_deploy_token_check.status != 200
+
+- name: Load the deploy token
+  ansible.builtin.set_fact:
+    vault_deploy_token: "{{ lookup('ansible.builtin.file', vault_deploy_token_file) | trim }}"
+  no_log: true
+
+# ---------- 6. database password ----------
+- name: Look for the database credentials in Vault
+  ansible.builtin.uri:
+    url: "{{ vault_addr }}/v1/secret/data/{{ vault_db_secret_path }}"
+    headers: { X-Vault-Token: "{{ vault_root_token }}" }
+    status_code: [200, 404]
+  register: vault_db_existing
+  until: vault_db_existing.status in [200, 404]   # a just-enabled KV engine needs a moment
+  retries: 10
+  delay: 3
+  no_log: true
+
+- name: Decide whether to (re)generate the database password
+  ansible.builtin.set_fact:
+    vault_rotate: "{{ vault_db_existing.status == 404 or (rotate_db_password | bool) }}"
+
+- name: Generate a new random database password
+  ansible.builtin.set_fact:
+    vault_new_db_password: "{{ lookup('ansible.builtin.password', '/dev/null', length=32, chars=['ascii_letters', 'digits']) }}"
+  when: vault_rotate | bool
+  no_log: true
+
+# Change PostgreSQL first, then record the value in Vault. If the Vault write
+# failed, the next run would find no secret and simply rotate again, so the two
+# can never stay out of sync.
+- name: Set the new password on the PostgreSQL role
+  ansible.builtin.command:
+    argv:
+      - kubectl
+      - -n
+      - "{{ app_namespace }}"
+      - exec
+      - deploy/postgres
+      - --
+      - psql
+      - -U
+      - "{{ db_user }}"
+      - -d
+      - "{{ db_name }}"
+      - -v
+      - ON_ERROR_STOP=1
+      - -c
+      - "ALTER USER {{ db_user }} WITH PASSWORD '{{ vault_new_db_password }}'"
+  when: vault_rotate | bool
+  no_log: true
+
+- name: Store the credentials in Vault (secret/{{ vault_db_secret_path }})
+  ansible.builtin.uri:
+    url: "{{ vault_addr }}/v1/secret/data/{{ vault_db_secret_path }}"
+    method: POST
+    headers: { X-Vault-Token: "{{ vault_root_token }}" }
+    body_format: json
+    body:
+      data:
+        username: "{{ db_user }}"
+        password: "{{ vault_new_db_password }}"
+        database: "{{ db_name }}"
+  when: vault_rotate | bool
+  no_log: true
+
+# ---------- 7. sync to Kubernetes and roll the API ----------
+- name: Sync the credentials from Vault into Kubernetes (as the deploy token would)
+  ansible.builtin.include_role:
+    name: app_deploy
+    tasks_from: db_credentials
+  vars:
+    vault_token: "{{ vault_deploy_token }}"
+    k8s_namespace: "{{ app_namespace }}"
+
+- name: Restart the API so it connects with the new password
+  ansible.builtin.command:
+    argv: [kubectl, -n, "{{ app_namespace }}", rollout, restart, deployment/mediguard-api]
+  when: vault_rotate | bool
+
+- name: Wait for the restarted API
+  ansible.builtin.command:
+    argv: [kubectl, -n, "{{ app_namespace }}", rollout, status, deployment/mediguard-api, --timeout=180s]
+  changed_when: false
+  when: vault_rotate | bool
+
+# ---------- 8. self-tests ----------
+- name: "Self-test 1: the deploy token can READ the database secret"
+  ansible.builtin.uri:
+    url: "{{ vault_addr }}/v1/secret/data/{{ vault_db_secret_path }}"
+    headers: { X-Vault-Token: "{{ vault_deploy_token }}" }
+    status_code: [200, 403]
+  register: vault_test_read
+  no_log: true
+
+# Writes to a throw-away path: even if the policy were wrong, the real
+# credentials could never be overwritten by this test.
+- name: "Self-test 2: the deploy token can NOT write secrets"
+  ansible.builtin.uri:
+    url: "{{ vault_addr }}/v1/secret/data/mediguard/selftest"
+    method: POST
+    headers: { X-Vault-Token: "{{ vault_deploy_token }}" }
+    body_format: json
+    body: { data: { password: "should-be-denied" } }
+    status_code: [200, 204, 403]
+  register: vault_test_write
+  no_log: true
+
+- name: "Self-test 3: the API can still query the database"
+  ansible.builtin.command:
+    argv:
+      - kubectl
+      - -n
+      - "{{ app_namespace }}"
+      - exec
+      - deploy/mediguard-api
+      - --
+      - python
+      - -c
+      - |
+        import urllib.request, urllib.error
+        try:
+            print(urllib.request.urlopen("http://localhost:8000/patients/1").status)
+        except urllib.error.HTTPError as e:
+            print(e.code)
+  register: vault_test_app
+  changed_when: false
+  failed_when: false
+
+- name: Show the results
+  ansible.builtin.debug:
+    msg:
+      - "Vault at {{ vault_addr }}: initialised, unsealed, KV v2 at secret/"
+      - "DB password: {{ 'GENERATED and applied to PostgreSQL (new version in Vault)' if vault_rotate | bool else 'unchanged (already in Vault)' }}"
+      - "1) deploy token read  -> HTTP {{ vault_test_read.status }} ({{ 'allowed' if vault_test_read.status == 200 else 'DENIED (!)' }})"
+      - "2) deploy token write -> HTTP {{ vault_test_write.status }} ({{ 'denied' if vault_test_write.status == 403 else 'ALLOWED (!)' }})"
+      - "3) API -> database    -> HTTP {{ vault_test_app.stdout | default('?') | trim }} (200/404 = DB reachable, 500 = DB login failed)"
+
+- name: Verify Vault is set up with least privilege and the app works
+  ansible.builtin.assert:
+    that:
+      - vault_test_read.status == 200
+      - vault_test_write.status == 403
+      - (vault_test_app.stdout | default('') | trim) in ['200', '404']
+    fail_msg: "Vault self-tests failed; see the results above."
+    success_msg: "Vault holds the DB credentials; the deploy token is read-only; the API reaches the database."

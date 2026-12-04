@@ -23,10 +23,13 @@ Run in any WSL folder, in this order:
 sudo service docker start          # Docker Engine
 minikube start                     # Kubernetes node (keeps all pods, volumes, data)
 docker start jenkins               # Jenkins (fixed IP 192.168.49.100 on minikube's network)
-kubectl get pods -A                # wait until mediguard + logging pods are 1/1 Running
+kubectl get pods -A                # wait until all pods are 1/1 Running
+cd ansible && ansible-playbook vault.yml && cd ..   # unseal Vault (it starts sealed after a reboot)
 ```
 
-Elasticsearch and Kibana need 1–2 minutes after a restart. The webhook relay
+Elasticsearch and Kibana need 1–2 minutes after a restart. Until Vault is
+unsealed, deploys fail at *Read the database credentials from Vault*; running
+pods are not affected. The webhook relay
 container (`webhook-relay`) restarts by itself with Docker.
 
 **Never run `minikube delete`** — it destroys the cluster, all data, and the
@@ -51,6 +54,7 @@ Jenkins ↔ cluster network link.
 | `cosign-key` | Secret file | Private key for image signing |
 | `cosign-password` | Secret text | Password of the Cosign key |
 | `github-webhook-secret` | Secret text | Verifying GitHub webhook payloads (HMAC) |
+| `vault-deploy-token` | Secret text | Read-only Vault token for the DB credentials |
 
 Private material is never stored in Git. Offline backups live in `~/.mediguard/` (mode 700).
 
@@ -61,6 +65,20 @@ If the Jenkins container is ever recreated, reinstall kubectl, Ansible and Cosig
 ```bash
 docker exec -i -u root jenkins bash -s < ci/install-jenkins-tools.sh
 ```
+
+## Secrets (Vault)
+
+```bash
+cd ansible && ansible-playbook vault.yml                          # set up / unseal / self-test
+cd ansible && ansible-playbook vault.yml -e rotate_db_password=true  # rotate the DB password
+kubectl port-forward -n vault svc/vault 8200:8200                 # UI: http://localhost:8200/ui
+```
+
+Bootstrap material in `~/.mediguard/` (never commit, never share):
+`vault-init.json` (unseal key + root token) and `vault-deploy-token` (read-only
+deploy token, also stored in Jenkins as `vault-deploy-token`). If the deploy
+token expires (30 days), re-running `vault.yml` creates a new one and says so;
+update the Jenkins credential with the new value.
 
 ## Admission policies (Kyverno)
 

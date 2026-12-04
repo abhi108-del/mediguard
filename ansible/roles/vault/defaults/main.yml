@@ -1,0 +1,22 @@
+vault_manifest: "{{ playbook_dir }}/../vault/vault.yaml"
+vault_namespace: vault
+vault_addr: "{{ lookup('ansible.builtin.env', 'VAULT_ADDR') | default('http://192.168.49.2:30820', true) }}"
+vault_rollout_timeout: 180s
+
+# Bootstrap material lives OUTSIDE the repo and the cluster, readable only by
+# the laptop user (directory 0700, files 0600).
+vault_local_dir: "{{ lookup('ansible.builtin.env', 'HOME') }}/.mediguard"
+vault_init_file: "{{ vault_local_dir }}/vault-init.json"          # unseal key + root token
+vault_deploy_token_file: "{{ vault_local_dir }}/vault-deploy-token"  # read-only token for deploys
+
+# Where the database credentials live in Vault (KV version 2 engine at secret/).
+vault_db_secret_path: mediguard/db
+vault_deploy_policy: mediguard-deploy
+vault_deploy_token_ttl: 720h      # 30 days, comfortably past the project deadline
+
+app_namespace: mediguard
+db_user: mediguard
+db_name: mediguard
+
+# Set -e rotate_db_password=true to generate a new database password on demand.
+rotate_db_password: false

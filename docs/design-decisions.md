@@ -19,6 +19,7 @@ referenced are the source of truth.
 | 10 | Tool pinning | Security tools pinned by version and digest/checksum |
 | 11 | Image signing | Cosign key-pair signing of every pushed digest |
 | 12 | Admission control | Kyverno CEL policies: signed images only, hardened pods only |
+| 13 | Secrets | HashiCorp Vault as the source of truth for database credentials |
 
 ---
 
@@ -239,3 +240,49 @@ admitted while Kyverno is down; existing pods keep running. Policies are scoped
 to `mediguard`, because the logging stack's Filebeat legitimately needs root to
 read node log files. Signature checks fetch signatures from Docker Hub, so
 admission depends on registry availability (cached by Kyverno).
+
+## 13. Secrets management with HashiCorp Vault
+
+**Decision.** HashiCorp Vault 2.2.2 runs in its own `vault` namespace with file
+storage on a persistent volume, managed by the `vault` Ansible role. The database
+credentials live only in Vault (KV v2, `secret/mediguard/db`). On every deploy the
+`app_deploy` role reads them with a **read-only token** (policy
+`mediguard-deploy`: `read` on `secret/data/mediguard/*`, nothing else) and writes
+them into the Kubernetes Secret used by PostgreSQL and the API. The pod template
+is stamped with the credentials' Vault version, so a rotation rolls the API onto
+the new password automatically. `k8s/postgres-secret.yaml` was removed from Git.
+
+**Lifecycle.** First run: the role initialises Vault with one unseal key, stores
+the key and root token in `~/.mediguard/vault-init.json` (mode 0600, outside Git
+and outside the cluster), enables KV v2, writes the policy, creates a 30-day
+orphan deploy token, generates a random 32-character password, applies it to the
+PostgreSQL role (`ALTER USER`), stores it in Vault and restarts the API. After a
+reboot Vault starts **sealed**; re-running the role unseals it and changes
+nothing else. `-e rotate_db_password=true` rotates the password on demand.
+
+**Rationale.** Secrets in Git are readable by anyone with repository access and
+stay in its history forever. Vault centralises them, encrypts them at rest,
+versions them, and grants access by policy. The role's self-tests prove least
+privilege on every run: the deploy token can read the credentials, cannot write
+secrets, and the API can still query the database.
+
+**Why rotate on adoption.** The development password `devpassword` remains in
+the Git history of the deleted file. Rotating to a random value when Vault took
+over means that leaked value no longer grants access: a connection from the API
+pod with the old password fails with *password authentication failed*.
+(Note: the official PostgreSQL image trusts connections made from inside its own
+container, so a password test must come from another pod. Using that path
+requires `kubectl exec` into the database pod, which already implies
+cluster-admin-level access.)
+
+**Alternatives.** Kubernetes Secrets alone (base64, not encryption; no access
+policy beyond RBAC; usually committed somewhere). Vault Agent Injector / CSI
+driver (pods read from Vault directly; more moving parts than this project
+needs). Vault dev mode (in-memory, loses everything on restart).
+
+**Trade-offs.** One unseal key held on the laptop and a long-lived root token
+are acceptable for a single-developer demo; production would split the key with
+Shamir shares among several people or use cloud KMS auto-unseal, and revoke the
+root token after setup. The Vault listener has TLS disabled because traffic stays
+on the laptop's private Docker network. The local `docker-compose.yml` still uses
+a throw-away development password; it never touches the cluster.

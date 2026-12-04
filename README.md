@@ -80,6 +80,14 @@ cd ansible && ansible-playbook elk.yml          # deploy the stack (once)
 kubectl port-forward -n logging svc/kibana 5601:5601
 ```
 
+## Secrets (Vault)
+
+Database credentials live only in HashiCorp Vault (`vault/`, `ansible/vault.yml`).
+Every deploy reads them with a read-only token and syncs them into Kubernetes;
+nothing secret is stored in Git. `cd ansible && ansible-playbook vault.yml`
+deploys and unseals Vault and self-tests least-privilege access;
+`-e rotate_db_password=true` rotates the database password.
+
 ## Admission control (Kyverno)
 
 Kyverno enforces five policies in the `mediguard` namespace (`policies/`):
@@ -107,6 +115,7 @@ elk/              Elasticsearch, Logstash, Kibana, Filebeat (namespace: logging)
 scripts/          generate-traffic.sh (sample requests for the dashboard)
 cosign/           cosign.pub (public key that verifies our image signatures)
 policies/         Kyverno admission policies (signature, non-root, tags, limits, escalation)
+vault/            HashiCorp Vault server (persistent, sealed at rest)
 docs/             runbook.md (operate & troubleshoot), design-decisions.md (why each tool/setting)
 docker-compose.yml  api + postgres for local dev
 requirements*.txt
