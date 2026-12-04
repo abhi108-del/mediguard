@@ -1,6 +1,6 @@
 // MediGuard CI pipeline — Phase 2
 // Checkout -> Test (pytest in a container) -> Build image -> Smoke test -> Push to Docker Hub
-//   -> Deploy to Kubernetes (Ansible)
+//   -> Sign (Cosign) -> Deploy to Kubernetes (Ansible)
 // Build image is followed by a parallel Security scan (Bandit + Trivy) that gates Push/Deploy.
 //
 // Jenkins runs as a Docker container that drives the host's Docker through the
@@ -162,6 +162,32 @@ pipeline {
                         docker push "$IMAGE:$TAG"
                         docker push "$IMAGE:latest"
                     '''
+                }
+            }
+        }
+
+        stage('Sign image') {
+            steps {
+                // Sign the exact image digest we just pushed with the team's private
+                // key (stored only in Jenkins). Kyverno in the cluster checks this
+                // signature against cosign/cosign.pub before any pod may run.
+                // The Push stage's `docker login` is still active, so cosign can
+                // upload the signature next to the image on Docker Hub.
+                withCredentials([file(credentialsId: 'cosign-key', variable: 'COSIGN_KEY'),
+                                 string(credentialsId: 'cosign-password', variable: 'COSIGN_PASSWORD')]) {
+                    sh '''
+                        DIGEST_REF="$(docker inspect --format='{{index .RepoDigests 0}}' "$IMAGE:$TAG")"
+                        echo "Signing $DIGEST_REF"
+                        cosign sign --yes --key "$COSIGN_KEY" --tlog-upload=false "$DIGEST_REF"
+                        cosign verify --key cosign/cosign.pub --insecure-ignore-tlog=true "$DIGEST_REF" > reports/cosign-verify.json
+                        echo "$DIGEST_REF" > reports/image-digest.txt
+                        echo "Signature verified for $DIGEST_REF"
+                    '''
+                }
+            }
+            post {
+                always {
+                    archiveArtifacts artifacts: 'reports/image-digest.txt, reports/cosign-verify.json', allowEmptyArchive: true
                 }
             }
         }

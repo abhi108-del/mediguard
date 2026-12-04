@@ -6,3 +6,6 @@ __pycache__/
 .env
 *.log
 reports/
+# Cosign private key must never be committed (it lives in Jenkins credentials)
+cosign.key
+*.key
