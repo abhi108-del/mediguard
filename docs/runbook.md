@@ -62,6 +62,18 @@ If the Jenkins container is ever recreated, reinstall kubectl, Ansible and Cosig
 docker exec -i -u root jenkins bash -s < ci/install-jenkins-tools.sh
 ```
 
+## Admission policies (Kyverno)
+
+```bash
+cd ansible && ansible-playbook kyverno.yml     # install/update Kyverno + policies, then self-test
+kubectl get validatingpolicies,imagevalidatingpolicies   # policies in force
+kubectl get policyreports -n mediguard          # compliance of existing workloads
+```
+
+When a deploy is refused, the reason is printed by `kubectl`/Ansible. For pods
+created by a controller, look at the events:
+`kubectl get events -n mediguard --sort-by=.lastTimestamp | tail`.
+
 ## Common problems
 
 | Symptom | Cause | Fix |
@@ -71,4 +83,5 @@ docker exec -i -u root jenkins bash -s < ci/install-jenkins-tools.sh
 | `git push` → *Invalid username or token* (Abhiram's folder) | `gh` CLI token expired | `read -s TOKEN` → `echo "$TOKEN" \| gh auth login --git-protocol https --with-token` → `unset TOKEN` (token needs `repo` + `read:org`) |
 | Builds don't start after a push | Webhook relay down | `docker logs webhook-relay`; restart with `ci/webhook-relay.sh "$(cat ~/.mediguard/smee-url)"`. Polling still picks the commit up within 15 min |
 | Pods stuck `0/1` right after boot | Still starting / waiting for Postgres | Wait 1–2 min; then `kubectl logs -n mediguard deploy/mediguard-api --tail=20` |
+| Deploy refused: *not signed by the MediGuard pipeline* | Image wasn't built and signed by Jenkins (e.g. an old or hand-pushed tag) | Deploy a tag produced by a green pipeline run; check with `cosign verify --key cosign/cosign.pub --insecure-ignore-tlog=true 2023108/mediguard:<tag>` |
 | Build red at *Image scan: Trivy* | A new HIGH/CRITICAL CVE with a fix exists | Read the table in the console / `trivy.txt` artifact; upgrade the package (see record 9 in `design-decisions.md`) |

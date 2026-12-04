@@ -1,0 +1,17 @@
+kyverno_version: v1.19.2
+kyverno_install_url: "https://github.com/kyverno/kyverno/releases/download/{{ kyverno_version }}/install.yaml"
+kyverno_namespace: kyverno
+kyverno_rollout_timeout: 300s
+
+kyverno_policies_dir: "{{ playbook_dir }}/../policies"
+kyverno_static_policies:
+  - require-non-root.yaml
+  - disallow-latest-tag.yaml
+  - require-resource-limits.yaml
+  - disallow-privilege-escalation.yaml
+kyverno_cosign_public_key_file: "{{ playbook_dir }}/../cosign/cosign.pub"
+
+# Used by the self-test: an image that exists on Docker Hub but was built before
+# image signing was introduced, so it has no signature.
+kyverno_selftest_unsigned_image: 2023108/mediguard:8
+kyverno_selftest_namespace: mediguard
