@@ -3,6 +3,12 @@ FROM python:3.12-slim AS base
 
 WORKDIR /app
 
+# Apply Debian security updates on top of the base image so OS packages
+# (e.g. libzstd1, CVE-2026-124851) are patched; the Trivy gate fails otherwise.
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 

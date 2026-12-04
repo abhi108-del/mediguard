@@ -27,8 +27,9 @@ pipeline {
         SMOKE_CTR  = "mg-smoke-${env.BUILD_NUMBER}"
         BANDIT_CTR = "mg-bandit-${env.BUILD_NUMBER}"
         // Pinned on purpose: Trivy 0.69.4-0.69.6 and `latest` were hijacked in
-        // March 2026 (GHSA-69fq-xp46-6x23). 0.69.3 is named safe by the advisory.
-        TRIVY      = "aquasec/trivy:0.69.3"
+        // March 2026 (GHSA-69fq-xp46-6x23). 0.69.3 is named safe by the advisory,
+        // and pinning the digest means a re-pushed tag can never swap the image.
+        TRIVY      = "aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c"
     }
 
     stages {
