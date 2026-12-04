@@ -36,6 +36,8 @@ pipeline {
         // March 2026 (GHSA-69fq-xp46-6x23). 0.69.3 is named safe by the advisory,
         // and pinning the digest means a re-pushed tag can never swap the image.
         TRIVY      = "aquasec/trivy:0.69.3@sha256:bcc376de8d77cfe086a917230e818dc9f8528e3c852f7b1aff648949b6258d1c"
+        // Vault (NodePort on the minikube node) holds the database credentials.
+        VAULT_ADDR = "http://192.168.49.2:30820"
     }
 
     stages {
@@ -200,9 +202,11 @@ pipeline {
 
         stage('Deploy') {
             steps {
-                // Ansible rolls the Kubernetes deployment to the image just pushed,
-                // waits for the rollout, and checks /version matches this build.
-                withCredentials([file(credentialsId: 'kubeconfig-minikube', variable: 'KUBECONFIG')]) {
+                // Ansible reads the DB credentials from Vault (read-only token), rolls
+                // the Kubernetes deployment to the image just pushed, waits for the
+                // rollout, and checks /version matches this build.
+                withCredentials([file(credentialsId: 'kubeconfig-minikube', variable: 'KUBECONFIG'),
+                                 string(credentialsId: 'vault-deploy-token', variable: 'VAULT_TOKEN')]) {
                     sh '''
                         cd ansible
                         ansible-playbook deploy.yml -e image_tag="$TAG"
