@@ -1,0 +1,115 @@
+# kyverno: install the Kyverno admission controller (pinned version), apply the
+# MediGuard policies from policies/, then prove they are enforced with
+# server-side dry runs. Nothing is changed by the self-tests (--dry-run=server
+# runs the full admission chain without persisting anything).
+
+- name: Look up the installed Kyverno version
+  kubernetes.core.k8s_info:
+    kind: Deployment
+    name: kyverno-admission-controller
+    namespace: "{{ kyverno_namespace }}"
+  register: kyverno_admission
+
+- name: Install Kyverno {{ kyverno_version }}
+  ansible.builtin.command:
+    argv: [kubectl, apply, --server-side, --force-conflicts, -f, "{{ kyverno_install_url }}"]
+  when: >-
+    kyverno_admission.resources | length == 0 or
+    kyverno_version not in kyverno_admission.resources[0].spec.template.spec.containers[0].image
+
+- name: Wait for the Kyverno controllers to be ready
+  ansible.builtin.command:
+    argv: [kubectl, rollout, status, "deployment/{{ item }}", -n, "{{ kyverno_namespace }}", "--timeout={{ kyverno_rollout_timeout }}"]
+  changed_when: false
+  loop:
+    - kyverno-admission-controller
+    - kyverno-background-controller
+    - kyverno-cleanup-controller
+    - kyverno-reports-controller
+
+- name: Apply the workload security policies
+  kubernetes.core.k8s:
+    state: present
+    src: "{{ kyverno_policies_dir }}/{{ item }}"
+  loop: "{{ kyverno_static_policies }}"
+
+- name: Apply the image-signature policy (public key taken from cosign/cosign.pub)
+  vars:
+    kyverno_cosign_public_key: "{{ lookup('ansible.builtin.file', kyverno_cosign_public_key_file) }}"
+  kubernetes.core.k8s:
+    state: present
+    definition: "{{ lookup('ansible.builtin.template', kyverno_policies_dir ~ '/verify-image-signature.yaml.j2') | from_yaml }}"
+
+# ---------- self-tests: prove the policies are actually enforced ----------
+
+- name: "Self-test 1: an UNSIGNED image must be rejected"
+  ansible.builtin.command:
+    argv:
+      - kubectl
+      - -n
+      - "{{ kyverno_selftest_namespace }}"
+      - set
+      - image
+      - deployment/mediguard-api
+      - "api={{ kyverno_selftest_unsigned_image }}"
+      - --dry-run=server
+  register: selftest_unsigned
+  changed_when: false
+  failed_when: false
+  retries: 10
+  delay: 6
+  until: selftest_unsigned.rc != 0
+
+- name: "Self-test 2: a root / :latest / no-limits pod must be rejected"
+  ansible.builtin.command:
+    argv:
+      - kubectl
+      - -n
+      - "{{ kyverno_selftest_namespace }}"
+      - run
+      - kyverno-selftest
+      - --image=busybox:latest
+      - --restart=Never
+      - --dry-run=server
+      - --command
+      - --
+      - sleep
+      - "1"
+  register: selftest_insecure
+  changed_when: false
+  failed_when: false
+
+# A pod-template annotation change is a real Deployment UPDATE, so it runs the
+# full admission chain (including the signature check on the current image).
+# (kubectl rollout restart has no --dry-run flag, so patch is used instead.)
+- name: "Self-test 3: the current signed, compliant deployment must still be accepted"
+  ansible.builtin.command:
+    argv:
+      - kubectl
+      - -n
+      - "{{ kyverno_selftest_namespace }}"
+      - patch
+      - deployment/mediguard-api
+      - --type=merge
+      - -p
+      - '{"spec":{"template":{"metadata":{"annotations":{"mediguard.io/kyverno-selftest":"dry-run"}}}}}'
+      - --dry-run=server
+  register: selftest_compliant
+  changed_when: false
+  failed_when: false
+
+- name: Show what Kyverno answered
+  ansible.builtin.debug:
+    msg:
+      - "1) unsigned image  -> {{ 'REJECTED' if selftest_unsigned.rc != 0 else 'ACCEPTED (!)' }}: {{ selftest_unsigned.stderr | default('') | truncate(600) }}"
+      - "2) insecure pod    -> {{ 'REJECTED' if selftest_insecure.rc != 0 else 'ACCEPTED (!)' }}: {{ selftest_insecure.stderr | default('') | truncate(600) }}"
+      - "3) signed workload -> {{ 'ACCEPTED' if selftest_compliant.rc == 0 else 'REJECTED (!)' }}: {{ (selftest_compliant.stdout ~ ' ' ~ selftest_compliant.stderr) | trim | truncate(600) }}"
+
+- name: Verify the policies behave as intended
+  ansible.builtin.assert:
+    that:
+      - selftest_unsigned.rc != 0
+      - selftest_insecure.rc != 0
+      - selftest_compliant.rc == 0
+    fail_msg: "Kyverno policies are not enforcing as expected; see the messages above."
+    success_msg: "Kyverno enforces: unsigned images and insecure pods are rejected, signed compliant workloads are admitted."

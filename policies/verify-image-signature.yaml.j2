@@ -1,0 +1,66 @@
+# Only images signed by the MediGuard pipeline may run in the mediguard namespace.
+#
+# Jenkins signs every pushed image digest with the team's Cosign private key
+# (Sign image stage). This policy verifies that signature against the public key
+# in cosign/cosign.pub before Kubernetes accepts a Pod or Deployment, and pins the
+# image to its digest so the tag cannot be swapped afterwards.
+#
+# This file is a Jinja2 template: the Ansible "kyverno" role inserts the public
+# key from cosign/cosign.pub, so the key has exactly one source of truth.
+apiVersion: policies.kyverno.io/v1
+kind: ImageValidatingPolicy
+metadata:
+  name: mediguard-verify-image-signature
+  annotations:
+    policies.kyverno.io/title: Verify MediGuard image signatures
+    policies.kyverno.io/severity: critical
+    policies.kyverno.io/description: >-
+      Rejects any 2023108/mediguard image that is not signed by the pipeline's
+      Cosign key, e.g. an image pushed by hand or built before signing existed.
+spec:
+  webhookConfiguration:
+    timeoutSeconds: 15
+  failurePolicy: Fail
+  evaluation:
+    background:
+      enabled: false
+  validationActions: [Deny]
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: mediguard
+    resourceRules:
+      - apiGroups: ['']
+        apiVersions: ['v1']
+        operations: ['CREATE', 'UPDATE']
+        resources: ['pods']
+      - apiGroups: ['apps']
+        apiVersions: ['v1']
+        operations: ['CREATE', 'UPDATE']
+        resources: ['deployments']
+  matchImageReferences:
+    - glob: 'docker.io/2023108/mediguard*'
+    - glob: 'index.docker.io/2023108/mediguard*'
+    - glob: '2023108/mediguard*'
+  validationConfigurations:
+    mutateDigest: true
+    verifyDigest: true
+    required: true
+  attestors:
+    - name: cosign
+      cosign:
+        key:
+          data: |
+{{ kyverno_cosign_public_key | indent(12, true) }}
+        ctlog:
+          # Signatures are made with --tlog-upload=false so the stack works fully
+          # offline; there is no Rekor/CT entry to check. Key verification still
+          # applies. A production setup would use the transparency log.
+          insecureIgnoreTlog: true
+          insecureIgnoreSCT: true
+  validations:
+    - expression: >-
+        images.containers.map(image, verifyImageSignatures(image, [attestors.cosign])).all(e, e > 0)
+      message: >-
+        Image is not signed by the MediGuard pipeline (no valid Cosign signature
+        for cosign/cosign.pub). Only images built, scanned and signed by Jenkins may run.

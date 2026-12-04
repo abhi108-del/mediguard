@@ -1,0 +1,40 @@
+# Every workload in the mediguard namespace must run as a non-root user,
+# either for the whole pod or for every container (init containers included).
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: mediguard-require-non-root
+  annotations:
+    policies.kyverno.io/title: Require non-root containers
+    policies.kyverno.io/severity: high
+    policies.kyverno.io/description: >-
+      A process running as root inside a container is one kernel bug away from
+      root on the node. Pods must set runAsNonRoot: true.
+spec:
+  validationActions: [Deny]
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: mediguard
+    resourceRules:
+      - apiGroups: ['']
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [deployments, statefulsets]
+  variables:
+    - name: podSpec
+      expression: "object.kind == 'Pod' ? object.spec : object.spec.template.spec"
+    - name: containers
+      expression: "variables.podSpec.containers + variables.podSpec.?initContainers.orValue([])"
+  validations:
+    - expression: >-
+        variables.podSpec.?securityContext.?runAsNonRoot.orValue(false) == true ||
+        variables.containers.all(c, c.?securityContext.?runAsNonRoot.orValue(false) == true)
+      message: >-
+        Containers must not run as root: set spec.securityContext.runAsNonRoot: true
+        (or runAsNonRoot: true on every container).

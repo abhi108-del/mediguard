@@ -1,0 +1,39 @@
+# Every container must declare CPU and memory limits, so one misbehaving pod
+# cannot starve the node (and so the autoscaler has meaningful numbers).
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: mediguard-require-resource-limits
+  annotations:
+    policies.kyverno.io/title: Require CPU and memory limits
+    policies.kyverno.io/severity: medium
+    policies.kyverno.io/description: >-
+      Containers without limits can consume all node resources. Every container,
+      including init containers, must set resources.limits.cpu and .memory.
+spec:
+  validationActions: [Deny]
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: mediguard
+    resourceRules:
+      - apiGroups: ['']
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [deployments, statefulsets]
+  variables:
+    - name: podSpec
+      expression: "object.kind == 'Pod' ? object.spec : object.spec.template.spec"
+    - name: containers
+      expression: "variables.podSpec.containers + variables.podSpec.?initContainers.orValue([])"
+  validations:
+    - expression: >-
+        variables.containers.all(c,
+          c.?resources.?limits.?cpu.hasValue() && c.?resources.?limits.?memory.hasValue())
+      message: >-
+        Every container must set resources.limits.cpu and resources.limits.memory.

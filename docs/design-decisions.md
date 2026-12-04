@@ -18,6 +18,7 @@ referenced are the source of truth.
 | 9 | Security gate | Bandit (SAST) + Trivy (image CVEs) before any release |
 | 10 | Tool pinning | Security tools pinned by version and digest/checksum |
 | 11 | Image signing | Cosign key-pair signing of every pushed digest |
+| 12 | Admission control | Kyverno CEL policies: signed images only, hardened pods only |
 
 ---
 
@@ -200,3 +201,41 @@ such as an image pushed by hand.
 production would use the transparency log or keyless signing. The private key
 is a long-lived secret; it is protected by a password, never stored in Git
 (`.gitignore` blocks `*.key`), and backed up offline.
+
+## 12. Admission control with Kyverno
+
+**Decision.** Kyverno v1.19.2 runs as an admission controller, installed and
+configured by the `kyverno` Ansible role. Five policies apply to the
+`mediguard` namespace, written in Kyverno's CEL-based `policies.kyverno.io/v1`
+format (`policies/`):
+
+| Policy | Type | Rejects |
+|---|---|---|
+| `mediguard-verify-image-signature` | ImageValidatingPolicy | any `2023108/mediguard` image without a valid Cosign signature for `cosign/cosign.pub`; admitted images are pinned to their digest |
+| `mediguard-require-non-root` | ValidatingPolicy | pods without `runAsNonRoot: true` |
+| `mediguard-disallow-latest-tag` | ValidatingPolicy | `:latest` or untagged images |
+| `mediguard-require-resource-limits` | ValidatingPolicy | containers without CPU and memory limits |
+| `mediguard-disallow-privilege-escalation` | ValidatingPolicy | containers without `allowPrivilegeEscalation: false` |
+
+Every rule checks both Pods and Deployments, so a bad change is refused the
+moment it is applied, with a readable message, instead of failing later when the
+ReplicaSet tries to create pods. Policies fail closed (`failurePolicy: Fail`).
+
+**Rationale.** The pipeline guarantees that *its* images are scanned and signed,
+but the cluster must not trust that anything reaching it came through the
+pipeline. Admission control is the last gate: an image pushed by hand, an
+unsigned older build, or an insecure manifest is refused at the API server. The
+role's self-tests prove enforcement on every run with server-side dry runs: an
+unsigned image and an insecure pod must be rejected, and the running signed
+deployment must still be admitted.
+
+**Alternatives.** OPA Gatekeeper (Rego policies; image-signature verification
+needs extra components). Kyverno's legacy `ClusterPolicy` format was rejected:
+it is deprecated and removed in Kyverno 1.20, while the CEL-based types are GA
+and align with Kubernetes' native ValidatingAdmissionPolicy expressions.
+
+**Trade-offs.** `failurePolicy: Fail` means new pods in `mediguard` cannot be
+admitted while Kyverno is down; existing pods keep running. Policies are scoped
+to `mediguard`, because the logging stack's Filebeat legitimately needs root to
+read node log files. Signature checks fetch signatures from Docker Hub, so
+admission depends on registry availability (cached by Kyverno).

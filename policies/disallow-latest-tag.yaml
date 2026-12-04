@@ -1,0 +1,41 @@
+# Images must name an explicit, immutable version. ":latest" (or no tag at all,
+# which means latest) makes it impossible to know what is actually running.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: mediguard-disallow-latest-tag
+  annotations:
+    policies.kyverno.io/title: Disallow the latest tag
+    policies.kyverno.io/severity: medium
+    policies.kyverno.io/description: >-
+      Every image must be pinned to a specific tag or digest so that deployments
+      are reproducible and traceable to one pipeline build.
+spec:
+  validationActions: [Deny]
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: mediguard
+    resourceRules:
+      - apiGroups: ['']
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods]
+      - apiGroups: [apps]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [deployments, statefulsets]
+  variables:
+    - name: podSpec
+      expression: "object.kind == 'Pod' ? object.spec : object.spec.template.spec"
+    - name: containers
+      expression: "variables.podSpec.containers + variables.podSpec.?initContainers.orValue([])"
+  validations:
+    - expression: >-
+        variables.containers.all(c,
+          (c.image.contains('@sha256:') || c.image.matches(':[^/@]+$'))
+          && !c.image.endsWith(':latest'))
+      message: >-
+        Every image must use an explicit version tag or digest; ':latest' and
+        untagged images are not allowed.
