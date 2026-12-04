@@ -51,7 +51,9 @@ pytest
 
 ## CI pipeline (Phase 2 — Jenkins)
 
-`Jenkinsfile` runs on every new commit to `main` (Poll SCM, every ~2 min):
+`Jenkinsfile` runs on every push to `main`. GitHub sends a webhook to a smee.io
+channel; the `webhook-relay` container (`ci/webhook-relay.sh`) forwards it to
+Jenkins, so builds start within seconds. Slow SCM polling (~15 min) is a fallback.
 
 | Stage | What it does |
 |---|---|
@@ -92,9 +94,11 @@ Dockerfile        multi-stage: test (CI) + runtime (non-root, healthcheck)
 Jenkinsfile       CI/CD pipeline: test -> build -> scan -> smoke test -> push -> deploy
 k8s/              Kubernetes manifests (namespace, postgres, api + service)
 ansible/          deploy playbook + app_deploy role (run by Jenkins)
-ci/               install-jenkins-tools.sh (kubectl + Ansible inside Jenkins)
+ci/               install-jenkins-tools.sh (kubectl, Ansible, Cosign inside Jenkins), webhook-relay.sh
 elk/              Elasticsearch, Logstash, Kibana, Filebeat (namespace: logging)
 scripts/          generate-traffic.sh (sample requests for the dashboard)
+cosign/           cosign.pub (public key that verifies our image signatures)
+docs/             runbook.md (operate & troubleshoot), design-decisions.md (why each tool/setting)
 docker-compose.yml  api + postgres for local dev
 requirements*.txt
 ROADMAP.md        full phase-by-phase build plan

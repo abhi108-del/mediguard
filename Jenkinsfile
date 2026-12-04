@@ -1,7 +1,8 @@
-// MediGuard CI pipeline — Phase 2
-// Checkout -> Test (pytest in a container) -> Build image -> Smoke test -> Push to Docker Hub
-//   -> Sign (Cosign) -> Deploy to Kubernetes (Ansible)
-// Build image is followed by a parallel Security scan (Bandit + Trivy) that gates Push/Deploy.
+// MediGuard CI/CD pipeline
+// Trigger: GitHub webhook (via smee.io relay), with slow SCM polling as a fallback.
+// Checkout -> Test (pytest in a container) -> Build image
+//   -> Security scan (Bandit SAST + Trivy image scan, in parallel; gates everything below)
+//   -> Smoke test -> Push to Docker Hub -> Sign (Cosign) -> Deploy to Kubernetes (Ansible)
 //
 // Jenkins runs as a Docker container that drives the host's Docker through the
 // mounted socket, so every step here uses `docker` rather than a local Python.
@@ -15,8 +16,13 @@ pipeline {
     }
 
     triggers {
-        // Check GitHub every ~2 minutes; build only when there is a new commit.
-        pollSCM('H/2 * * * *')
+        // Primary trigger: GitHub sends a push webhook -> smee.io relay ->
+        // Jenkins /github-webhook/ ("GitHub hook trigger for GITScm polling").
+        // Builds start within seconds of a push; the payload is HMAC-verified
+        // with a shared secret, so forged webhooks are rejected.
+        githubPush()
+        // Safety net: if the relay is ever down, still pick up commits within ~15 min.
+        pollSCM('H/15 * * * *')
     }
 
     environment {
