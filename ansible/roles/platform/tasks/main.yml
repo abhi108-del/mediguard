@@ -1,0 +1,155 @@
+# platform: cluster-level services the application relies on.
+#   1. metrics-server (for the HorizontalPodAutoscaler)
+#   2. Envoy Gateway (Kubernetes Gateway API) and the mediguard-gateway
+#      (+ the kibana.local route when the logging stack is installed)
+#   3. the edge proxy that makes http://mediguard.local reachable from the laptop
+# Idempotent: a re-run on a healthy cluster changes nothing.
+
+- name: Enable the metrics-server addon (CPU metrics for autoscaling)
+  ansible.builtin.command:
+    argv: [minikube, addons, enable, metrics-server]
+  changed_when: false
+
+- name: Look up the installed Envoy Gateway version
+  kubernetes.core.k8s_info:
+    kind: Deployment
+    name: envoy-gateway
+    namespace: "{{ envoy_gateway_namespace }}"
+  register: envoy_gateway_deploy
+
+- name: Install Envoy Gateway {{ envoy_gateway_version }} (Gateway API implementation)
+  ansible.builtin.command:
+    argv: [kubectl, apply, --server-side, --force-conflicts, -f, "{{ envoy_gateway_install_url }}"]
+  when: >-
+    envoy_gateway_deploy.resources | length == 0 or
+    envoy_gateway_version not in envoy_gateway_deploy.resources[0].spec.template.spec.containers[0].image
+
+- name: Wait for the Envoy Gateway controller
+  ansible.builtin.command:
+    argv: [kubectl, rollout, status, deployment/envoy-gateway, -n, "{{ envoy_gateway_namespace }}", "--timeout={{ platform_rollout_timeout }}"]
+  changed_when: false
+
+- name: Create the GatewayClass, proxy sizing and the mediguard-gateway
+  kubernetes.core.k8s:
+    state: present
+    src: "{{ platform_gateway_manifest }}"
+
+- name: Wait until the Gateway is accepted
+  ansible.builtin.command:
+    argv: [kubectl, wait, --for=condition=Accepted, "gateway/{{ gateway_name }}", -n, "{{ envoy_gateway_namespace }}", --timeout=180s]
+  changed_when: false
+
+# Envoy Gateway creates the proxy Deployment and Service asynchronously.
+- name: Wait for the Envoy proxy pods of the Gateway
+  ansible.builtin.command:
+    argv:
+      - kubectl
+      - wait
+      - --for=condition=Available
+      - deployment
+      - -n
+      - "{{ envoy_gateway_namespace }}"
+      - -l
+      - "gateway.envoyproxy.io/owning-gateway-name={{ gateway_name }}"
+      - --timeout=180s
+  register: envoy_proxy_wait
+  changed_when: false
+  retries: 20
+  delay: 6
+  until: envoy_proxy_wait.rc == 0
+
+- name: Check whether the logging stack is installed
+  kubernetes.core.k8s_info:
+    kind: Service
+    name: kibana
+    namespace: logging
+  register: kibana_service
+
+- name: Route http://kibana.local through the Gateway
+  kubernetes.core.k8s:
+    state: present
+    src: "{{ playbook_dir }}/../elk/kibana-route.yaml"
+  when: kibana_service.resources | length > 0
+
+- name: Find the Gateway's NodePort
+  kubernetes.core.k8s_info:
+    kind: Service
+    namespace: "{{ envoy_gateway_namespace }}"
+    label_selectors:
+      - "gateway.envoyproxy.io/owning-gateway-name={{ gateway_name }}"
+  register: gateway_service
+  retries: 10
+  delay: 3
+  until: gateway_service.resources | length > 0
+
+- name: Remember the NodePort
+  ansible.builtin.set_fact:
+    gateway_node_port: "{{ (gateway_service.resources[0].spec.ports | selectattr('port', 'equalto', 80) | first).nodePort }}"
+
+- name: Ensure the local config folder exists
+  ansible.builtin.file:
+    path: "{{ edge_proxy_conf | dirname }}"
+    state: directory
+    mode: "0700"
+
+- name: Write the edge proxy config (localhost:{{ edge_proxy_port }} -> {{ minikube_ip }}:{{ gateway_node_port }})
+  ansible.builtin.template:
+    src: edge-proxy.conf.j2
+    dest: "{{ edge_proxy_conf }}"
+    mode: "0644"
+  register: edge_conf
+
+- name: Check whether the edge proxy container is running
+  ansible.builtin.command:
+    argv: [docker, inspect, -f, "{{ '{{' }}.State.Running{{ '}}' }}", "{{ edge_proxy_name }}"]
+  register: edge_state
+  changed_when: false
+  failed_when: false
+
+- name: (Re)start the edge proxy
+  when: edge_conf.changed or (edge_state.stdout | trim) != 'true'
+  block:
+    - name: Remove the old edge proxy container
+      ansible.builtin.command:
+        argv: [docker, rm, -f, "{{ edge_proxy_name }}"]
+      failed_when: false
+
+    - name: Start the edge proxy container
+      ansible.builtin.command:
+        argv:
+          - docker
+          - run
+          - -d
+          - --name
+          - "{{ edge_proxy_name }}"
+          - --restart
+          - unless-stopped
+          - --network
+          - minikube
+          - --ip
+          - "{{ edge_proxy_ip }}"
+          - -p
+          - "{{ edge_proxy_port }}:{{ edge_proxy_port }}"
+          - -v
+          - "{{ edge_proxy_conf }}:/etc/nginx/nginx.conf:ro"
+          - "{{ edge_proxy_image }}"
+
+- name: "Check: the front door answers (any HTTP reply proves the path laptop -> edge -> Envoy)"
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ edge_proxy_port }}/version"
+    headers:
+      Host: mediguard.local
+    status_code: [200, 404, 503]
+  register: front_door
+  retries: 10
+  delay: 3
+  until: front_door.status in [200, 404, 503]
+  failed_when: false     # informational here; app_deploy's front-door check is authoritative
+
+- name: Front door status
+  ansible.builtin.debug:
+    msg:
+      - "Gateway NodePort: {{ minikube_ip }}:{{ gateway_node_port }}; edge proxy: localhost:{{ edge_proxy_port }}"
+      - >-
+        http://mediguard.local/version -> HTTP {{ front_door.status }}
+        {{ '(app routed)' if front_door.status == 200 else ('(gateway up; the app route is added by the next deploy)' if front_door.status in [404, 503] else '(not answering yet; the next deploy checks it again)') }}

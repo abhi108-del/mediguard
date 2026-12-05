@@ -1,11 +1,33 @@
 # app_deploy: load the database credentials from Vault, apply the manifests in
-# k8s/, roll the API to the new image, wait for the rollout, and prove the new
-# version is the one serving.
+# k8s/, roll the API to the new image, wait for the rollout, and prove that
+#   * the new version is the one serving,
+#   * it is reachable through the front door (http://mediguard.local),
+#   * it can still reach its database, and
+#   * nothing else can (network isolation).
 
 - name: Ensure the namespace exists
   kubernetes.core.k8s:
     state: present
     src: "{{ manifests_dir }}/namespace.yaml"
+
+- name: Check that the platform (Gateway API) is installed
+  kubernetes.core.k8s_info:
+    api_version: apiextensions.k8s.io/v1
+    kind: CustomResourceDefinition
+    name: httproutes.gateway.networking.k8s.io
+  register: httproute_crd
+
+- name: Stop early if platform.yml has not been run
+  ansible.builtin.assert:
+    that: httproute_crd.resources | length > 0
+    fail_msg: "The Gateway API is not installed. Run: cd ansible && ansible-playbook platform.yml"
+    quiet: true
+
+# Zero-trust networking goes in before any workload is (re)deployed.
+- name: Apply the network policies (default deny, Postgres only from the API)
+  kubernetes.core.k8s:
+    state: present
+    src: "{{ manifests_dir }}/networkpolicy.yaml"
 
 # The credentials are never stored in Git: they are read from Vault on every
 # deploy and written into the postgres-credentials Secret.
@@ -49,6 +71,16 @@
     argv: [kubectl, rollout, status, deployment/mediguard-api, -n, "{{ k8s_namespace }}", "--timeout={{ rollout_timeout }}"]
   changed_when: false
 
+- name: Apply the autoscaler (2-6 pods on CPU)
+  kubernetes.core.k8s:
+    state: present
+    src: "{{ manifests_dir }}/hpa.yaml"
+
+- name: Route http://{{ app_hostname }} through the Gateway
+  kubernetes.core.k8s:
+    state: present
+    src: "{{ manifests_dir }}/httproute.yaml"
+
 - name: Ask the running API which version it is
   ansible.builtin.command:
     argv:
@@ -70,3 +102,128 @@
       - live_version.stdout | trim == image_tag | string
     fail_msg: "Expected version {{ image_tag }} but the cluster is serving {{ live_version.stdout | trim }}"
     success_msg: "MediGuard {{ image_repo }}:{{ image_tag }} is live in namespace {{ k8s_namespace }}"
+
+# ---------------------------------------------------------------- self-tests
+
+- name: "Self-test: the API can reach PostgreSQL (expects 200 or 404, never 500)"
+  ansible.builtin.command:
+    argv:
+      - kubectl
+      - exec
+      - -n
+      - "{{ k8s_namespace }}"
+      - deploy/mediguard-api
+      - --
+      - python
+      - -c
+      - |
+        import urllib.request, urllib.error
+        try:
+            print(urllib.request.urlopen('http://localhost:8000/patients/1').status)
+        except urllib.error.HTTPError as e:
+            print(e.code)
+  register: db_check
+  changed_when: false
+
+- name: Find the Gateway's NodePort
+  kubernetes.core.k8s_info:
+    kind: Service
+    namespace: "{{ gateway_namespace }}"
+    label_selectors:
+      - "gateway.envoyproxy.io/owning-gateway-name={{ gateway_name }}"
+  register: gateway_service
+
+- name: "Self-test: http://{{ app_hostname }} serves version {{ image_tag }} through the Gateway"
+  ansible.builtin.uri:
+    url: "http://{{ minikube_ip }}:{{ (gateway_service.resources[0].spec.ports | selectattr('port', 'equalto', 80) | first).nodePort }}/version"
+    headers:
+      Host: "{{ app_hostname }}"
+    return_content: true
+    status_code: [200, 404, 503]   # 404/503 while Envoy is still picking up the route
+  register: front_door
+  retries: 20
+  delay: 3
+  until: front_door.status == 200 and (front_door.json.version | string) == (image_tag | string)
+  failed_when: front_door.status != 200 or (front_door.json.version | string) != (image_tag | string)
+
+# A throwaway pod that is NOT the API tries to open a connection to PostgreSQL.
+# The default-deny policy must block it. As a control, the same pod must be able
+# to reach cluster DNS, so a "blocked" result really means the policy worked.
+# (A Kubernetes NetworkPolicy is only as good as the network plugin enforcing
+# it; this test proves enforcement instead of assuming it.)
+- name: Remove any leftover network self-test pod
+  kubernetes.core.k8s:
+    state: absent
+    kind: Pod
+    name: np-selftest
+    namespace: "{{ k8s_namespace }}"
+    wait: true
+
+- name: "Self-test: start a pod that is not the API (k8s/selftest/np-probe.yaml)"
+  kubernetes.core.k8s:
+    state: present
+    src: "{{ manifests_dir }}/selftest/np-probe.yaml"
+
+- name: Wait for the network self-test to finish
+  kubernetes.core.k8s_info:
+    kind: Pod
+    name: np-selftest
+    namespace: "{{ k8s_namespace }}"
+  register: np_pod
+  retries: 30
+  delay: 2
+  until: >-
+    np_pod.resources | length > 0 and
+    np_pod.resources[0].status.phase in ['Succeeded', 'Failed']
+
+- name: Read the network self-test result
+  ansible.builtin.command:
+    argv: [kubectl, logs, -n, "{{ k8s_namespace }}", np-selftest]
+  register: np_result
+  changed_when: false
+
+- name: Clean up the network self-test pod
+  kubernetes.core.k8s:
+    state: absent
+    kind: Pod
+    name: np-selftest
+    namespace: "{{ k8s_namespace }}"
+
+- name: Autoscaler status
+  kubernetes.core.k8s_info:
+    api_version: autoscaling/v2
+    kind: HorizontalPodAutoscaler
+    name: mediguard-api
+    namespace: "{{ k8s_namespace }}"
+  register: hpa
+
+- name: Self-test results
+  vars:
+    hpa_status: "{{ hpa.resources[0].status | default({}) }}"
+    # Right after the HPA is created, metrics-server has not reported yet and the
+    # metric entry exists without values, so read it defensively.
+    hpa_cpu_value: >-
+      {{ ((hpa_status.currentMetrics | default([]) | first | default({}))
+          .get('resource', {}).get('current', {}).get('averageUtilization', '')) }}
+    hpa_cpu: "{{ (hpa_cpu_value ~ '%') if (hpa_cpu_value | string | length > 0) else 'warming up' }}"
+  ansible.builtin.debug:
+    msg:
+      - "Version check      : {{ live_version.stdout | trim }} (expected {{ image_tag }})"
+      - "API -> PostgreSQL  : HTTP {{ db_check.stdout | trim }} on /patients/1"
+      - "Front door         : http://{{ app_hostname }}/version -> {{ front_door.json.version }}"
+      - "Network isolation  : {{ np_result.stdout_lines | join(', ') }}"
+      - >-
+        Autoscaler         : {{ hpa_status.currentReplicas | default('?') }} pods
+        (min {{ hpa.resources[0].spec.minReplicas }}, max {{ hpa.resources[0].spec.maxReplicas }}),
+        CPU {{ hpa_cpu }} / target {{ hpa.resources[0].spec.metrics[0].resource.target.averageUtilization }}%
+
+- name: Verify all self-tests passed
+  ansible.builtin.assert:
+    that:
+      - (db_check.stdout | trim) in ['200', '404']
+      - "'control=OK' in np_result.stdout"
+      - "'postgres=BLOCKED' in np_result.stdout"
+    fail_msg: >-
+      A self-test failed. API->DB: {{ db_check.stdout | trim }} (want 200/404);
+      network test: {{ np_result.stdout_lines | join(', ') }} (want control=OK, postgres=BLOCKED)
+    success_msg: "All deploy self-tests passed"

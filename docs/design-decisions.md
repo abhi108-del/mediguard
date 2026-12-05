@@ -286,3 +286,97 @@ Shamir shares among several people or use cloud KMS auto-unseal, and revoke the
 root token after setup. The Vault listener has TLS disabled because traffic stays
 on the laptop's private Docker network. The local `docker-compose.yml` still uses
 a throw-away development password; it never touches the cluster.
+
+## 14. Front door: Kubernetes Gateway API with Envoy Gateway
+
+**Decision.** Users reach MediGuard at `http://mediguard.local` (and Kibana at
+`http://kibana.local`) through a Kubernetes **Gateway API** `Gateway`,
+implemented by **Envoy Gateway v1.10.0**. The `platform` Ansible role installs
+the controller, creates a `GatewayClass` and the shared `mediguard-gateway`
+(in `envoy-gateway-system`), and sizes the Envoy proxy through an `EnvoyProxy`
+resource. Each application owns an `HTTPRoute` in its own namespace
+(`k8s/httproute.yaml`, `elk/kibana-route.yaml`); the Gateway only accepts routes
+from the `mediguard` and `logging` namespaces. A small nginx **edge proxy**
+container forwards the laptop's port 80 to the Gateway's NodePort, so the
+Windows browser needs only a hosts-file entry.
+
+**Rationale.** The obvious choice, the Ingress NGINX controller (minikube's
+`ingress` addon), was retired by Kubernetes SIG Network in March 2026 and no
+longer receives security fixes; putting an unmaintained component at the front
+door would contradict the rest of this pipeline. The Gateway API is the
+Kubernetes successor to Ingress. It separates the platform owner's concern
+(the Gateway: ports, which namespaces may attach) from the application owner's
+concern (the HTTPRoute: hostnames, backends), which matches how the team split
+the work. Envoy Gateway is a CNCF project with an active release cadence.
+
+**Alternatives.** Ingress NGINX (retired). `kubectl port-forward` per service
+(what earlier phases used; not a real entry point, dies with the terminal).
+Traefik or another Gateway API implementation (equally valid; Envoy chosen for
+its reference status). `minikube tunnel` with a LoadBalancer Service (needs a
+long-running privileged process).
+
+**Trade-offs.** One more controller (~150 MB of memory). The edge proxy exists
+only because minikube runs inside Docker on WSL; on a cloud cluster the Gateway
+would get a real load balancer and the edge proxy disappears. Plain HTTP:
+TLS termination at the Gateway is a one-listener change once a certificate
+exists.
+
+## 15. Autoscaling and zero-downtime updates
+
+**Decision.** A `HorizontalPodAutoscaler` (`k8s/hpa.yaml`, `autoscaling/v2`)
+keeps 2–6 API pods, targeting 60 % of the CPU request. It scales up by up to
+2 pods every 15 s with no stabilisation delay, and scales down by 1 pod per
+30 s only after 2 minutes of calm. The Deployment no longer declares
+`replicas`, so a deploy never fights the autoscaler. Updates roll with
+`maxUnavailable: 0, maxSurge: 1`; each pod waits 5 s in a `preStop` hook
+before shutting down, so the Gateway removes it from rotation before it stops
+accepting connections. `loadtest/` contains a Locust scenario (clinicians
+admitting patients, recording vitals, reviewing charts) that drives load
+through the front door.
+
+**Rationale.** Clinical traffic is bursty (ward rounds, shift changes). Two
+pods is the minimum for availability during a node or pod failure; scaling on
+CPU is the simplest signal that tracks this workload. Fast scale-up and slow
+scale-down avoid flapping. The `preStop` delay closes the gap between a pod
+receiving SIGTERM and every proxy learning that it is gone, the usual source of
+errors during "zero-downtime" rollouts.
+
+**Evidence.** Running Locust while Jenkins deploys a new version shows the
+version changing with 0 failed requests, and the HPA growing past 2 pods under
+load and shrinking back afterwards.
+
+**Alternatives.** Fixed replica count (wastes capacity when idle, saturates under
+load). Scaling on request rate or latency (needs Prometheus plus a custom-metrics
+adapter; better signal, more infrastructure). KEDA (event-driven; more than a
+CPU-bound HTTP service needs).
+
+**Trade-offs.** On a single node, scaling adds pods but not hardware: it shows
+the mechanism, and capacity is bounded by the 4 CPUs given to minikube. The
+CPU target depends on the request (100m); changing the request changes the
+scaling behaviour.
+
+## 16. Network isolation with NetworkPolicy
+
+**Decision.** The `mediguard` namespace is **default-deny** for incoming
+traffic (`k8s/networkpolicy.yaml`). PostgreSQL accepts connections only from
+pods labelled `app: mediguard-api` on 5432; the API accepts connections only
+from the Gateway's namespace and from the node (kubelet health probes) on
+8000. Every deploy proves it: a throwaway pod that is not the API
+(`k8s/selftest/np-probe.yaml`) must fail to reach PostgreSQL while still
+reaching cluster DNS, and the API must still read from the database.
+
+**Rationale.** Patient data sits in PostgreSQL. Without policies, any pod in the
+cluster, including a compromised one in another namespace, can connect to it.
+Least privilege at the network layer complements least privilege for
+credentials (Vault, record 13) and for workloads (Kyverno, record 12). The
+self-test matters because Kubernetes accepts a NetworkPolicy even when the
+network plugin ignores it; only a real connection attempt shows enforcement.
+
+**Alternatives.** Rely on the database password alone (one control instead of
+two). Service mesh mTLS authorisation (stronger identity, much heavier).
+Cilium/Calico-specific policies (richer, but tie the manifests to one plugin).
+
+**Trade-offs.** Only ingress is restricted; egress (for example API to the
+internet) is left open because the pods need DNS and the image registry, and a
+full egress allow-list is a further step. The node CIDR rule for kubelet probes
+is specific to this cluster's addressing.

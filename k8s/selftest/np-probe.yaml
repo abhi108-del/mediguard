@@ -1,0 +1,36 @@
+# Network-isolation probe. NOT part of the application: the app_deploy role
+# starts it after every deploy and deletes it again.
+#
+# It is an ordinary pod that is not the API. It tries two connections:
+#   control:  cluster DNS (kube-dns:53)  -> must work (proves the pod's network is fine)
+#   postgres: postgres:5432              -> must be BLOCKED by k8s/networkpolicy.yaml
+# It satisfies every Kyverno admission policy (non-root, pinned tag, limits,
+# no privilege escalation).
+apiVersion: v1
+kind: Pod
+metadata:
+  name: np-selftest
+  namespace: mediguard
+  labels:
+    app: np-selftest
+spec:
+  restartPolicy: Never
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+  containers:
+    - name: probe
+      image: busybox:1.36
+      command:
+        - sh
+        - -c
+        - >-
+          if nc -z -w 3 kube-dns.kube-system 53; then echo control=OK; else echo control=FAIL; fi;
+          if nc -z -w 3 postgres 5432; then echo postgres=REACHABLE; else echo postgres=BLOCKED; fi
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {cpu: 100m, memory: 32Mi}

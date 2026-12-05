@@ -1,6 +1,7 @@
-# MediGuard API: 2 replicas, zero-downtime rolling updates, health probes,
-# resource limits and a locked-down non-root security context.
-# The image tag is pinned (never :latest); the Ansible deploy step (Phase 3b)
+# MediGuard API: autoscaled 2-6 replicas (k8s/hpa.yaml), zero-downtime rolling
+# updates, health probes, resource limits and a locked-down non-root security
+# context.
+# The image tag is pinned (never :latest); the Ansible app_deploy role
 # replaces it with the tag Jenkins just built.
 apiVersion: apps/v1
 kind: Deployment
@@ -10,7 +11,8 @@ metadata:
   labels:
     app: mediguard-api
 spec:
-  replicas: 2
+  # No fixed replica count: the HorizontalPodAutoscaler (k8s/hpa.yaml) owns it
+  # (2-6 pods). Setting replicas here would reset the count on every deploy.
   strategy:
     type: RollingUpdate
     rollingUpdate:
@@ -44,6 +46,7 @@ spec:
             limits:
               cpu: 50m
               memory: 32Mi
+      terminationGracePeriodSeconds: 30
       containers:
         - name: api
           image: 2023108/mediguard:2
@@ -63,6 +66,13 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+          # Zero-downtime shutdown: when a pod is being replaced, keep serving
+          # for a few seconds so the Gateway stops sending it new requests
+          # before uvicorn begins its graceful shutdown.
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sleep", "5"]
           readinessProbe:
             httpGet:
               path: /health

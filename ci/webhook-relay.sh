@@ -22,8 +22,12 @@ JENKINS_HOOK="http://192.168.49.100:8080/github-webhook/?relay=smee"
 SMEE_CLIENT="smee-client@5.0.0"   # pinned, like every other tool in the pipeline
 
 docker rm -f webhook-relay >/dev/null 2>&1 || true
+# Fixed address: a container that restarts with Docker before minikube would
+# otherwise take the first free address, 192.168.49.2, which minikube needs.
+RELAY_IP="192.168.49.101"
+
 docker run -d --name webhook-relay --restart unless-stopped \
-    --network minikube --user node \
+    --network minikube --ip "$RELAY_IP" --user node \
     node:22-alpine \
     npx --yes "$SMEE_CLIENT" --url "$SMEE_URL" --target "$JENKINS_HOOK"
 
