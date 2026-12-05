@@ -1,0 +1,35 @@
+# Autoscale the API on CPU: keep 2 pods for availability, grow to 6 under load.
+# Utilization is measured against the container's CPU request (100m), so 60%
+# means ~60m of CPU per pod on average. Requires the metrics-server addon.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: mediguard-api
+  namespace: mediguard
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: mediguard-api
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 60
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0        # react immediately to a load spike
+      policies:
+        - type: Pods
+          value: 2
+          periodSeconds: 15
+    scaleDown:
+      stabilizationWindowSeconds: 120      # wait 2 min of calm before removing pods
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 30

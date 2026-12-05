@@ -96,6 +96,16 @@ non-root, use pinned image versions, set CPU/memory limits and disallow
 privilege escalation. `cd ansible && ansible-playbook kyverno.yml` installs
 Kyverno, applies the policies and self-tests that they reject what they should.
 
+## Front door, autoscaling and network isolation
+
+The app is served at **http://mediguard.local** (Kibana at http://kibana.local)
+through the Kubernetes **Gateway API**, implemented by Envoy Gateway
+(`platform/`, `ansible/platform.yml`). A HorizontalPodAutoscaler runs 2–6 API
+pods on CPU, rolling updates are zero-downtime, and NetworkPolicies make the
+namespace default-deny with PostgreSQL reachable only from the API. Every
+deploy self-tests all of this. `loadtest/run-loadtest.sh` drives a Locust
+clinician scenario through the front door to show the autoscaler at work.
+
 ## Repository layout
 
 ```
@@ -108,8 +118,10 @@ app/              FastAPI application
 tests/            pytest API tests
 Dockerfile        multi-stage: test (CI) + runtime (non-root, healthcheck)
 Jenkinsfile       CI/CD pipeline: test -> build -> scan -> smoke test -> push -> deploy
-k8s/              Kubernetes manifests (namespace, postgres, api + service)
-ansible/          deploy playbook + app_deploy role (run by Jenkins)
+k8s/              Kubernetes manifests (namespace, postgres, api, hpa, httproute, networkpolicy)
+platform/         Gateway API entry point (Envoy Gateway: GatewayClass, Gateway, proxy sizing)
+ansible/          playbooks + roles: app_deploy (run by Jenkins), platform, elk, kyverno, vault
+loadtest/         Locust clinician scenario + run-loadtest.sh
 ci/               install-jenkins-tools.sh (kubectl, Ansible, Cosign inside Jenkins), webhook-relay.sh
 elk/              Elasticsearch, Logstash, Kibana, Filebeat (namespace: logging)
 scripts/          generate-traffic.sh (sample requests for the dashboard)

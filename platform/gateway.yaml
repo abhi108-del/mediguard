@@ -1,0 +1,64 @@
+# Cluster entry point: Kubernetes Gateway API, implemented by Envoy Gateway.
+#
+# (The older Ingress NGINX controller was retired by Kubernetes SIG Network in
+# March 2026 and no longer receives security fixes, so MediGuard uses the
+# Gateway API instead.)
+#
+# Applications attach to this Gateway with HTTPRoutes in their own namespace
+# (k8s/httproute.yaml, elk/kibana-route.yaml). Only the mediguard and logging
+# namespaces are allowed to attach routes.
+
+# Sizing for the Envoy proxy pods that Envoy Gateway creates for our Gateway.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: mediguard-proxy
+  namespace: envoy-gateway-system
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyService:
+        type: NodePort          # reachable on the minikube node; the edge proxy forwards :80 to it
+      envoyDeployment:
+        replicas: 1
+        container:
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: mediguard
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+  parametersRef:
+    group: gateway.envoyproxy.io
+    kind: EnvoyProxy
+    name: mediguard-proxy
+    namespace: envoy-gateway-system
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: mediguard-gateway
+  namespace: envoy-gateway-system
+spec:
+  gatewayClassName: mediguard
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 80
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchExpressions:
+              - key: kubernetes.io/metadata.name
+                operator: In
+                values: [mediguard, logging]

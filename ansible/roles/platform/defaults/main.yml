@@ -1,0 +1,20 @@
+minikube_ip: 192.168.49.2
+
+envoy_gateway_version: v1.10.0
+envoy_gateway_install_url: "https://github.com/envoyproxy/gateway/releases/download/{{ envoy_gateway_version }}/install.yaml"
+envoy_gateway_namespace: envoy-gateway-system
+platform_gateway_manifest: "{{ playbook_dir }}/../platform/gateway.yaml"
+gateway_name: mediguard-gateway
+platform_rollout_timeout: 300s
+
+# The edge proxy is a tiny nginx container on the laptop that forwards
+# localhost:80 to the Gateway's NodePort, so http://mediguard.local works in
+# the Windows browser. It restarts automatically with Docker.
+edge_proxy_name: mediguard-edge
+edge_proxy_image: nginx:1.28-alpine
+edge_proxy_port: 80
+# Fixed address on the minikube network. Without it, Docker restarts this
+# container before minikube after a reboot and hands it 192.168.49.2, the
+# node's own address, and minikube then fails with "Address already in use".
+edge_proxy_ip: 192.168.49.102
+edge_proxy_conf: "{{ lookup('ansible.builtin.env', 'HOME') }}/.mediguard/edge-proxy.conf"

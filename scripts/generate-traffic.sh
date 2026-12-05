@@ -4,9 +4,9 @@
 # validation errors (422).
 #
 # Usage:  scripts/generate-traffic.sh [base_url] [rounds]
-#         scripts/generate-traffic.sh http://localhost:9000 30
+#         scripts/generate-traffic.sh http://mediguard.local 30
 set -euo pipefail
-BASE="${1:-http://localhost:9000}"
+BASE="${1:-http://mediguard.local}"
 ROUNDS="${2:-30}"
 JSON='Content-Type: application/json'
 
