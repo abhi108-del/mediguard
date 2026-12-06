@@ -30,6 +30,8 @@ spec:
         runAsNonRoot: true
         runAsUser: 1000       # appuser created in the Dockerfile
         runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault  # restrict the system calls containers may make
       initContainers:
         # wait until Postgres accepts connections, so the API doesn't crash-loop on first start
         - name: wait-for-postgres
@@ -37,6 +39,7 @@ spec:
           command: ["sh", "-c", "until nc -z postgres 5432; do echo waiting for postgres; sleep 2; done"]
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
           resources:

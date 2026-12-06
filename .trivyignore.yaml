@@ -1,0 +1,51 @@
+# Accepted IaC findings for the Trivy gate in the Jenkinsfile ("IaC + secret scan").
+#
+# The gate fails the build on any HIGH or CRITICAL misconfiguration. The items
+# below are reviewed exceptions: each is limited to the named files and carries
+# the reason it is accepted. Anything new, including a new finding in these same
+# files, still fails the build. MEDIUM/LOW findings are reported in the iac.txt
+# build artifact but do not block.
+#
+# Our own workloads (k8s/api.yaml, k8s/selftest/) have no exceptions: their HIGH
+# findings were fixed (read-only root filesystem, seccomp RuntimeDefault).
+misconfigurations:
+  # KSV-0014: container root filesystem is not read-only.
+  - id: KSV-0014
+    paths:
+      - "k8s/postgres.yaml"
+      - "vault/vault.yaml"
+      - "elk/elasticsearch.yaml"
+      - "elk/logstash.yaml"
+      - "elk/kibana.yaml"
+      - "elk/filebeat.yaml"
+    statement: >-
+      Third-party server images (PostgreSQL, Vault, Elasticsearch, Logstash,
+      Kibana, Filebeat) write lock, PID, plugin and temp files to paths inside
+      the image, and their upstream projects do not support a read-only root
+      without image-specific volume mapping. Compensating controls: non-root
+      where the image allows it, no privilege escalation, CPU/memory limits,
+      persistent data on dedicated volumes, and NetworkPolicy isolation of the
+      database. Tracked as future hardening (design-decisions.md, record 17).
+  - id: AVD-KSV-0014
+    paths:
+      - "k8s/postgres.yaml"
+      - "vault/vault.yaml"
+      - "elk/elasticsearch.yaml"
+      - "elk/logstash.yaml"
+      - "elk/kibana.yaml"
+      - "elk/filebeat.yaml"
+    statement: Same exception as KSV-0014 above (legacy rule ID).
+
+  # KSV-0118: pod uses the default security context (may run as root).
+  - id: KSV-0118
+    paths:
+      - "elk/filebeat.yaml"
+    statement: >-
+      Filebeat must read every container's log files under /var/log/containers
+      on the node, which are owned by root, so it runs as root by design (the
+      same as Elastic's reference DaemonSet). It only reads logs and ships them
+      to Logstash inside the cluster.
+  - id: AVD-KSV-0118
+    paths:
+      - "elk/filebeat.yaml"
+    statement: Same exception as KSV-0118 above (legacy rule ID).

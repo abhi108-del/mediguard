@@ -18,6 +18,8 @@ spec:
   securityContext:
     runAsNonRoot: true
     runAsUser: 1000
+    seccompProfile:
+      type: RuntimeDefault
   containers:
     - name: probe
       image: busybox:1.36
@@ -29,6 +31,7 @@ spec:
           if nc -z -w 3 postgres 5432; then echo postgres=REACHABLE; else echo postgres=BLOCKED; fi
       securityContext:
         allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
         capabilities:
           drop: [ALL]
       resources:

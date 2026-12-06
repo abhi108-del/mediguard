@@ -24,7 +24,12 @@ RUN pip install --no-cache-dir -r requirements-dev.txt
 COPY app ./app
 COPY tests ./tests
 
-CMD ["pytest", "-v", "--junitxml=reports/junit.xml"]
+# Tests + coverage gate: the build fails if the tests cover less than 90% of
+# the application code (line + branch coverage).
+CMD ["pytest", "-v", "--junitxml=reports/junit.xml", \
+     "--cov=app", "--cov-branch", "--cov-report=term-missing", \
+     "--cov-report=xml:reports/coverage.xml", "--cov-report=html:reports/coverage-html", \
+     "--cov-fail-under=90"]
 
 
 # ---------- runtime: the image that gets pushed and deployed ----------

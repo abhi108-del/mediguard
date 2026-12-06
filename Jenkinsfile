@@ -1,8 +1,10 @@
 // MediGuard CI/CD pipeline
 // Trigger: GitHub webhook (via smee.io relay), with slow SCM polling as a fallback.
-// Checkout -> Test (pytest in a container) -> Build image
-//   -> Security scan (Bandit SAST + Trivy image scan, in parallel; gates everything below)
-//   -> Smoke test -> Push to Docker Hub -> Sign (Cosign) -> Deploy to Kubernetes (Ansible)
+// Checkout -> Test (pytest + 90% coverage gate, in a container) -> Build image
+//   -> Security scan, in parallel, gating everything below:
+//        Bandit (SAST) | Trivy image CVEs + SBOM | Trivy IaC misconfig + secret scan
+//   -> Smoke test -> Push to Docker Hub
+//   -> Sign + attest SBOM (Cosign) -> Deploy to Kubernetes (Ansible + Vault + Kyverno)
 //
 // Jenkins runs as a Docker container that drives the host's Docker through the
 // mounted socket, so every step here uses `docker` rather than a local Python.
@@ -32,6 +34,7 @@ pipeline {
         TEST_CTR   = "mg-test-${env.BUILD_NUMBER}"
         SMOKE_CTR  = "mg-smoke-${env.BUILD_NUMBER}"
         BANDIT_CTR = "mg-bandit-${env.BUILD_NUMBER}"
+    SCAN_CTR   = "mg-srcscan-${env.BUILD_NUMBER}"
         // Pinned on purpose: Trivy 0.69.4-0.69.6 and `latest` were hijacked in
         // March 2026 (GHSA-69fq-xp46-6x23). 0.69.3 is named safe by the advisory,
         // and pinning the digest means a re-pushed tag can never swap the image.
@@ -58,14 +61,15 @@ pipeline {
             }
             post {
                 always {
-                    // Copy the JUnit report out of the (stopped) test container so
-                    // Jenkins shows a test-results graph, pass or fail.
+                    // Copy the JUnit and coverage reports out of the (stopped) test
+                    // container so Jenkins shows the test graph, pass or fail.
                     sh '''
                         mkdir -p reports
-                        docker cp "$TEST_CTR":/app/reports/junit.xml reports/junit.xml || true
+                        docker cp "$TEST_CTR":/app/reports/. reports/ || true
                         docker rm -f "$TEST_CTR" || true
                     '''
                     junit allowEmptyResults: true, testResults: 'reports/junit.xml'
+                    archiveArtifacts artifacts: 'reports/coverage.xml, reports/coverage-html/**', allowEmptyArchive: true
                 }
             }
         }
@@ -111,6 +115,8 @@ pipeline {
                         // Scans the built image (OS packages + Python libraries) for known
                         // CVEs. Full table kept as an artifact; the build fails on any
                         // HIGH/CRITICAL vulnerability that has a fix available.
+                        // Also writes the image's SBOM (CycloneDX): the full list of every
+                        // package inside it. It is signed and attached to the image later.
                         sh '''
                             mkdir -p reports
                             docker run --rm \
@@ -121,16 +127,63 @@ pipeline {
                             docker run --rm \
                                 -v /var/run/docker.sock:/var/run/docker.sock \
                                 -v trivy-cache:/root/.cache/ \
+                                "$TRIVY" image --format cyclonedx \
+                                "$IMAGE:$TAG" > reports/sbom.cdx.json
+                            docker run --rm \
+                                -v /var/run/docker.sock:/var/run/docker.sock \
+                                -v trivy-cache:/root/.cache/ \
                                 "$TRIVY" image --scanners vuln --ignore-unfixed \
                                 --severity HIGH,CRITICAL --exit-code 1 \
                                 "$IMAGE:$TAG"
                         '''
                     }
                 }
+                stage('IaC + secret scan: Trivy') {
+                    steps {
+                        // Scans the repository itself (not the image):
+                        //  * IaC: Dockerfile and Kubernetes manifests for insecure settings
+                        //  * secrets: API keys, tokens, private keys committed by mistake
+                        // Full reports are kept as artifacts. The build fails on any
+                        // HIGH/CRITICAL misconfiguration not accepted in .trivyignore.yaml
+                        // (each accepted item carries a written justification), or on
+                        // any secret at all.
+                        // The source is copied into the scanner container with `docker cp`
+                        // because Jenkins' workspace is not a path the host Docker can mount.
+                        sh '''
+                            mkdir -p reports
+                            docker rm -f "$SCAN_CTR" 2>/dev/null || true
+                            docker create --name "$SCAN_CTR" --entrypoint sh \
+                                -v trivy-cache:/root/.cache/ "$TRIVY" -c '
+                                    SKIP="--skip-dirs /src/.git --skip-dirs /src/reports"
+                                    mkdir -p /out
+                                    trivy config $SKIP --format table /src > /out/iac.txt
+                                    trivy fs --scanners secret $SKIP --format table /src > /out/secrets.txt
+                                    rc=0
+                                    trivy config $SKIP --ignorefile /src/.trivyignore.yaml \
+                                        --severity HIGH,CRITICAL --exit-code 1 /src || rc=1
+                                    trivy fs --scanners secret $SKIP --exit-code 1 /src || rc=1
+                                    exit $rc
+                                '
+                            docker cp ./. "$SCAN_CTR":/src
+                            set +e
+                            docker start -a "$SCAN_CTR"
+                            rc=$?
+                            set -e
+                            docker cp "$SCAN_CTR":/out/iac.txt reports/iac.txt || true
+                            docker cp "$SCAN_CTR":/out/secrets.txt reports/secrets.txt || true
+                            exit $rc
+                        '''
+                    }
+                    post {
+                        always {
+                            sh 'docker rm -f "$SCAN_CTR" || true'
+                        }
+                    }
+                }
             }
             post {
                 always {
-                    archiveArtifacts artifacts: 'reports/bandit.html, reports/trivy.txt', allowEmptyArchive: true
+                    archiveArtifacts artifacts: 'reports/bandit.html, reports/trivy.txt, reports/sbom.cdx.json, reports/iac.txt, reports/secrets.txt', allowEmptyArchive: true
                 }
             }
         }
@@ -179,6 +232,8 @@ pipeline {
                 // Sign the exact image digest we just pushed with the team's private
                 // key (stored only in Jenkins). Kyverno in the cluster checks this
                 // signature against cosign/cosign.pub before any pod may run.
+                // Then attach the SBOM as a signed attestation, so anyone can later
+                // ask "what exactly is inside this image?" and trust the answer.
                 // The Push stage's `docker login` is still active, so cosign can
                 // upload the signature next to the image on Docker Hub.
                 withCredentials([file(credentialsId: 'cosign-key', variable: 'COSIGN_KEY'),
@@ -190,12 +245,18 @@ pipeline {
                         cosign verify --key cosign/cosign.pub --insecure-ignore-tlog=true "$DIGEST_REF" > reports/cosign-verify.json
                         echo "$DIGEST_REF" > reports/image-digest.txt
                         echo "Signature verified for $DIGEST_REF"
+
+                        cosign attest --yes --key "$COSIGN_KEY" --tlog-upload=false \
+                            --type cyclonedx --predicate reports/sbom.cdx.json "$DIGEST_REF"
+                        cosign verify-attestation --key cosign/cosign.pub --insecure-ignore-tlog=true \
+                            --type cyclonedx "$DIGEST_REF" > reports/sbom-attestation.json
+                        echo "SBOM attestation verified for $DIGEST_REF"
                     '''
                 }
             }
             post {
                 always {
-                    archiveArtifacts artifacts: 'reports/image-digest.txt, reports/cosign-verify.json', allowEmptyArchive: true
+                    archiveArtifacts artifacts: 'reports/image-digest.txt, reports/cosign-verify.json, reports/sbom-attestation.json', allowEmptyArchive: true
                 }
             }
         }
