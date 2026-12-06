@@ -380,3 +380,47 @@ Cilium/Calico-specific policies (richer, but tie the manifests to one plugin).
 internet) is left open because the pods need DNS and the image registry, and a
 full egress allow-list is a further step. The node CIDR rule for kubelet probes
 is specific to this cluster's addressing.
+
+## 17. Software supply chain: SBOM attestation, IaC and secret scanning, coverage gate
+
+**Decision.** Four further gates and records in the pipeline:
+
+* **Coverage gate.** pytest runs with `pytest-cov`; the build fails if line plus
+  branch coverage of `app/` is below 90 %. The coverage report is archived.
+* **SBOM.** Trivy writes a CycloneDX software bill of materials for every image
+  (every OS package and Python library, with versions). After the push, Cosign
+  attaches it to the image digest as a **signed attestation** and verifies it.
+* **IaC scan.** Trivy checks the Dockerfile and all Kubernetes manifests for
+  insecure settings. The build fails on HIGH/CRITICAL findings unless the
+  finding is a reviewed exception in `.trivyignore.yaml`.
+* **Secret scan.** Trivy searches the repository for API keys, tokens and
+  private keys; any finding fails the build.
+
+**Rationale.** Earlier gates protect the image's contents (CVEs) and its
+identity (signature). These close the remaining gaps: what exactly is inside a
+release (SBOM: when a new CVE is announced, we can tell which builds contain
+the affected package without rebuilding anything), whether our deployment
+configuration is safe (IaC), and whether credentials leak into Git (secrets).
+The coverage gate keeps the tests meaningful as code is added.
+
+**Evidence.** The first IaC scan of the repository reported HIGH findings in
+every workload manifest, mostly a writable root filesystem (KSV-0014). The two
+workloads we own were fixed: the API's init container and the network
+self-test pod now run with a read-only root filesystem, and API pods use the
+`RuntimeDefault` seccomp profile. The remaining HIGH findings are in
+third-party servers (PostgreSQL, Vault, Elasticsearch, Logstash, Kibana,
+Filebeat) and are accepted in `.trivyignore.yaml`, each with its reason. The
+secret scan found nothing.
+
+**Alternatives.** Syft for SBOMs (equally good; Trivy was already pinned and
+trusted in the pipeline, so no new tool to vet). Gitleaks for secrets (also
+scans Git history; stronger, but another tool). Checkov or kube-score for IaC.
+
+**Trade-offs.** Accepted exceptions are a conscious risk, kept small, scoped
+to named files and documented, so a *new* finding anywhere still fails the
+build. The secret scan checks the current tree, not history; the one secret
+that ever entered history (the development database password) was rotated
+when Vault took over (record 13). MEDIUM/LOW IaC findings (for example the
+image-registry allow-list check, which Kyverno's signature policy covers in
+practice) are reported but not blocking. A next step would be to make Kyverno
+require the SBOM attestation at admission, not only the signature.

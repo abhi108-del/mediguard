@@ -49,7 +49,7 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
-## CI pipeline (Phase 2 — Jenkins)
+## CI pipeline (Jenkins)
 
 `Jenkinsfile` runs on every push to `main`. GitHub sends a webhook to a smee.io
 channel; the `webhook-relay` container (`ci/webhook-relay.sh`) forwards it to
@@ -58,12 +58,13 @@ Jenkins, so builds start within seconds. Slow SCM polling (~15 min) is a fallbac
 | Stage | What it does |
 |---|---|
 | Checkout | pulls the repo |
-| Test | builds the Dockerfile's `test` stage and runs pytest in it; any failure stops the pipeline; JUnit report shown in Jenkins |
+| Test | builds the Dockerfile's `test` stage and runs pytest in it; any failure, or line+branch coverage below **90%**, stops the pipeline; JUnit and coverage reports archived |
 | Build image | builds the `runtime` stage as `2023108/mediguard:<build#>` with `BUILD_VERSION=<build#>` baked in |
-| Security scan | in parallel: **Bandit** (SAST on `app/`, fails on HIGH severity) and **Trivy 0.69.3** (image CVE scan, fails on fixable HIGH/CRITICAL); reports archived as build artifacts |
+| Security scan | in parallel: **Bandit** (SAST on `app/`, fails on HIGH severity); **Trivy 0.69.3** image scan (fails on fixable HIGH/CRITICAL CVEs) plus a CycloneDX **SBOM**; **Trivy IaC + secret scan** of the repository (fails on HIGH/CRITICAL misconfigurations not accepted in `.trivyignore.yaml`, or on any committed secret); all reports archived |
 | Smoke test | starts the image and checks `/version` returns the new build number |
 | Push | pushes `:<build#>` and `:latest` to Docker Hub |
-| Deploy | runs the Ansible `app_deploy` role: rolls the Kubernetes deployment to `:<build#>`, waits for the rollout, verifies `/version` |
+| Sign image | **Cosign** signs the pushed digest and attaches the SBOM as a signed attestation; both are verified before deploy |
+| Deploy | runs the Ansible `app_deploy` role: credentials from Vault, Kyverno-admitted rolling update to `:<build#>`, then self-tests (version, database, front door, network isolation) |
 
 The Dockerfile is multi-stage: `test` (dev deps + tests, CI only) and `runtime`
 (app only, non-root) — test code never ships in the deployed image.
