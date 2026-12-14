@@ -76,8 +76,10 @@ rootless builders such as Kaniko or BuildKit pods.
 **Decision.** GitHub sends push webhooks to a smee.io channel. A `webhook-relay`
 container on the laptop holds an outbound connection to that channel and forwards
 events to Jenkins' `/github-webhook/` endpoint ("GitHub hook trigger for GITScm
-polling"). Payloads are verified with a shared HMAC secret. SCM polling every
-~15 minutes remains as a fallback.
+polling"). Payloads are verified with a shared HMAC secret. Hourly SCM polling
+remains as a fallback. (It was every 15 minutes at first; a poll that landed
+while a webhook build was running queued a duplicate build of the same commit,
+harmless but wasteful, so the fallback was made rarer.)
 
 **Rationale.** Builds start seconds after a push instead of minutes, while
 Jenkins stays private: nothing listens on a public address.
@@ -424,3 +426,38 @@ when Vault took over (record 13). MEDIUM/LOW IaC findings (for example the
 image-registry allow-list check, which Kyverno's signature policy covers in
 practice) are reported but not blocking. A next step would be to make Kyverno
 require the SBOM attestation at admission, not only the signature.
+
+## 18. Alerting: Kibana rules on the logs, email on failed builds
+
+**Decision.** Two alerting paths, both defined as code.
+
+* **Runtime alerts (Kibana).** The `elk` role creates two Elasticsearch-query
+  rules over the parsed access logs, checked every minute: *API server errors*
+  (any HTTP 5xx in the last 5 minutes) and *possible patient-record
+  enumeration* (more than 20 requests for unknown patient IDs within 1 minute).
+  Matches are written by an index connector to `mediguard-alerts`, shown in
+  Kibana as the *MediGuard alerts* data view and on the dashboard. The role
+  self-tests the path on every run: it requests 30 unknown patients and waits
+  for the enumeration alert.
+* **Pipeline alerts (Jenkins).** A failed build emails the team with the
+  console log attached; the next green build sends "back to normal". The SMTP
+  login and recipients live in Jenkins' settings, not in Git. A
+  `SIMULATE_FAILURE` build parameter fails a manual run on purpose, to test it.
+
+**Rationale.** A dashboard only helps when someone is looking at it. In a
+clinical system the two signals that matter most are failures (5xx: patients'
+data unavailable) and unusual access to records. Repeated lookups of record IDs
+that do not exist is the classic sign of someone enumerating patient records,
+so it is an alert, not just a chart. Writing alerts to an index needs no mail
+server and keeps them next to the logs they came from.
+
+**Alternatives.** Elasticsearch Watcher (needs a paid licence). Prometheus
+Alertmanager (a second monitoring stack next to ELK). Kibana email connectors
+(possible later; needs SMTP settings in Kibana as well as Jenkins).
+
+**Trade-offs.** Kibana alerting needs a fixed encryption key; the role
+generates it once into the private folder (`~/.mediguard`) and passes it to
+Kibana as a Secret, so it is never in Git. Rules run every minute, so an alert
+can take up to about a minute plus log-shipping delay to appear. The
+dashboard is exported to `elk/kibana/mediguard-dashboard.ndjson` and imported
+by the role, so a rebuilt cluster gets it back.

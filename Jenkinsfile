@@ -1,5 +1,6 @@
 // MediGuard CI/CD pipeline
-// Trigger: GitHub webhook (via smee.io relay), with slow SCM polling as a fallback.
+// Trigger: GitHub webhook (via smee.io relay), with hourly SCM polling as a fallback.
+// A failed build emails the team; the next green build emails "back to normal".
 // Checkout -> Test (pytest + 90% coverage gate, in a container) -> Build image
 //   -> Security scan, in parallel, gating everything below:
 //        Bandit (SAST) | Trivy image CVEs + SBOM | Trivy IaC misconfig + secret scan
@@ -23,8 +24,17 @@ pipeline {
         // Builds start within seconds of a push; the payload is HMAC-verified
         // with a shared secret, so forged webhooks are rejected.
         githubPush()
-        // Safety net: if the relay is ever down, still pick up commits within ~15 min.
-        pollSCM('H/15 * * * *')
+        // Safety net: if the relay is ever down, still pick up commits within an hour.
+        // (Kept rare on purpose: a poll that lands while a webhook build is running
+        // would queue a duplicate build of the same commit.)
+        pollSCM('H * * * *')
+    }
+
+    parameters {
+        // For demonstrating failure alerts: a manual "Build with Parameters" run
+        // with this ticked fails on purpose, before anything is built or deployed.
+        booleanParam(name: 'SIMULATE_FAILURE', defaultValue: false,
+                     description: 'Fail this run on purpose (to test the failure email)')
     }
 
     environment {
@@ -47,6 +57,13 @@ pipeline {
         stage('Checkout') {
             steps {
                 checkout scm
+            }
+        }
+
+        stage('Simulated failure') {
+            when { expression { return params.SIMULATE_FAILURE } }
+            steps {
+                error('Failing on purpose (SIMULATE_FAILURE was ticked) to test the failure email')
             }
         }
 
@@ -281,11 +298,39 @@ pipeline {
         success {
             echo "Pushed ${env.IMAGE}:${env.TAG} to Docker Hub"
         }
+        failure {
+            // Recipients and the Gmail SMTP login live in Jenkins' system settings
+            // (Extended E-mail Notification -> Default Recipients), not in Git.
+            script { notifyTeam('FAILED') }
+        }
+        fixed {
+            script { notifyTeam('back to normal') }
+        }
         always {
             sh '''
                 docker logout || true
                 docker rmi "$TEST_IMAGE" || true
             '''
         }
+    }
+}
+
+// Email the team (Default Recipients in Jenkins' email settings). A mail problem
+// must never change the build result, so any error is only logged.
+def notifyTeam(String state) {
+    try {
+        emailext(
+            to: '$DEFAULT_RECIPIENTS',
+            subject: "MediGuard build #${env.BUILD_NUMBER} ${state}",
+            body: """MediGuard pipeline build #${env.BUILD_NUMBER}: ${state}.
+
+Result: ${currentBuild.currentResult}
+Commit: ${env.GIT_COMMIT ?: 'n/a'}
+Console: ${env.BUILD_URL}console
+""",
+            attachLog: state == 'FAILED'
+        )
+    } catch (Throwable e) {
+        echo "Email not sent: ${e}"
     }
 }

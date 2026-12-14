@@ -21,7 +21,7 @@ Vault, and only a clean, signed build reaches Kubernetes — observable in ELK.
 
 Every request emits one JSON log line (ts, req id, endpoint, status, latency, build) → shipped to Elasticsearch.
 
-## Run locally (Phase 1)
+## Run locally
 
 ### Option A — plain Python (fastest, uses SQLite)
 
@@ -53,7 +53,7 @@ pytest
 
 `Jenkinsfile` runs on every push to `main`. GitHub sends a webhook to a smee.io
 channel; the `webhook-relay` container (`ci/webhook-relay.sh`) forwards it to
-Jenkins, so builds start within seconds. Slow SCM polling (~15 min) is a fallback.
+Jenkins, so builds start within seconds. Hourly SCM polling is a fallback; a failed build emails the team.
 
 | Stage | What it does |
 |---|---|
@@ -69,7 +69,7 @@ Jenkins, so builds start within seconds. Slow SCM polling (~15 min) is a fallbac
 The Dockerfile is multi-stage: `test` (dev deps + tests, CI only) and `runtime`
 (app only, non-root) — test code never ships in the deployed image.
 
-## Logging (Phase 3c — ELK)
+## Logging (ELK)
 
 Filebeat (DaemonSet) tails every pod log in the `mediguard` namespace →
 Logstash parses the API's JSON access logs into `mediguard.*` fields and drops
@@ -77,9 +77,15 @@ health-probe noise → Elasticsearch (`mediguard-logs-*`) → Kibana dashboard
 (requests over time, status codes, latency, build version).
 
 ```bash
-cd ansible && ansible-playbook elk.yml          # deploy the stack (once)
-kubectl port-forward -n logging svc/kibana 5601:5601
+cd ansible && ansible-playbook elk.yml          # deploy the stack, dashboard and alert rules
 ```
+
+Kibana: http://kibana.local. The dashboard (`elk/kibana/mediguard-dashboard.ndjson`)
+and two alert rules are loaded by the `elk` role: **API server errors** (any HTTP
+5xx in 5 minutes) and **possible patient-record enumeration** (more than 20
+requests for unknown patients in 1 minute). Alerts are written to the
+`mediguard-alerts` index (Discover → *MediGuard alerts*). Failed Jenkins builds
+send an email.
 
 ## Secrets (Vault)
 
@@ -132,7 +138,4 @@ vault/            HashiCorp Vault server (persistent, sealed at rest)
 docs/             runbook.md (operate & troubleshoot), design-decisions.md (why each tool/setting)
 docker-compose.yml  api + postgres for local dev
 requirements*.txt
-ROADMAP.md        full phase-by-phase build plan
 ```
-
-See `ROADMAP.md` for the full pipeline build plan (Jenkins, Kubernetes, Ansible, Vault, ELK, DevSecOps gate).
