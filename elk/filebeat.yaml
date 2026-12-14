@@ -3,7 +3,7 @@
 # it to Logstash.
 #
 # Filebeat must run as root to read the node's log files under /var/log. That is
-# why the Kyverno non-root policy (Phase 5) excludes the logging namespace.
+# why the Kyverno non-root policy excludes the logging namespace.
 apiVersion: v1
 kind: ServiceAccount
 metadata:

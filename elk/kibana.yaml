@@ -1,5 +1,6 @@
-# Kibana: the dashboard UI over Elasticsearch.
-# Open it with: kubectl port-forward -n logging svc/kibana 5601:5601
+# Kibana: the dashboard UI over Elasticsearch, at http://kibana.local (Gateway).
+# The encryption key comes from a Secret that the elk Ansible role creates; it is
+# required for alerting (rules and connectors store encrypted settings).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -30,6 +31,11 @@ spec:
               value: http://elasticsearch:9200
             - name: NODE_OPTIONS
               value: "--max-old-space-size=700"
+            - name: XPACK_ENCRYPTEDSAVEDOBJECTS_ENCRYPTIONKEY
+              valueFrom:
+                secretKeyRef:
+                  name: kibana-encryption
+                  key: encryptionKey
           securityContext:
             allowPrivilegeEscalation: false
           readinessProbe:

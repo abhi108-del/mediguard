@@ -1,11 +1,46 @@
 # elk: deploy the logging stack into the "logging" namespace in dependency
-# order (Elasticsearch -> Logstash -> Kibana -> Filebeat), waiting for each.
+# order (Elasticsearch -> Logstash -> Kibana -> Filebeat), waiting for each,
+# then load the dashboard and the alert rules into Kibana.
 # Idempotent: re-running changes nothing if the stack is already up.
 
 - name: Ensure the logging namespace exists
   kubernetes.core.k8s:
     state: present
     src: "{{ elk_manifests_dir }}/namespace.yaml"
+
+- name: Ensure the private folder exists (0700)
+  ansible.builtin.file:
+    path: "{{ elk_local_dir }}"
+    state: directory
+    mode: "0700"
+
+# The password lookup writes a new random key to the file on the first run and
+# reads the same key back on every later run.
+- name: Load (or create once) Kibana's encryption key
+  ansible.builtin.set_fact:
+    kibana_encryption_key: "{{ lookup('ansible.builtin.password', kibana_encryption_key_file, length=48, chars=['ascii_letters', 'digits']) }}"
+  no_log: true
+
+- name: Keep the key file private (0600)
+  ansible.builtin.file:
+    path: "{{ kibana_encryption_key_file }}"
+    mode: "0600"
+
+- name: Store the key as a Kubernetes Secret for Kibana
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: kibana-encryption
+        namespace: "{{ elk_namespace }}"
+        labels:
+          app.kubernetes.io/managed-by: ansible
+      type: Opaque
+      stringData:
+        encryptionKey: "{{ kibana_encryption_key }}"
+  no_log: true
 
 - name: Deploy Elasticsearch, Logstash, Kibana and Filebeat
   kubernetes.core.k8s:
@@ -29,6 +64,9 @@
     - deployment/kibana
     - daemonset/filebeat
 
+- name: Load the dashboard and the alert rules into Kibana
+  ansible.builtin.include_tasks: kibana.yml
+
 - name: Logging stack is up
   ansible.builtin.debug:
-    msg: "ELK is running in namespace {{ elk_namespace }}. Open Kibana with: kubectl port-forward -n {{ elk_namespace }} svc/kibana 5601:5601"
+    msg: "ELK is running in namespace {{ elk_namespace }}. Kibana: http://{{ kibana_host }}"

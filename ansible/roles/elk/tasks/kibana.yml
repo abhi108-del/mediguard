@@ -1,0 +1,238 @@
+# Kibana as code: the dashboard and the alerting setup are loaded through the
+# Kibana API, so a rebuilt cluster gets them back with one playbook run.
+# Kibana is reached at http://kibana.local through the edge proxy and Gateway.
+
+- name: Check that the Gateway API is installed (platform.yml)
+  kubernetes.core.k8s_info:
+    api_version: apiextensions.k8s.io/v1
+    kind: CustomResourceDefinition
+    name: httproutes.gateway.networking.k8s.io
+  register: httproute_crd
+
+- name: Stop early if platform.yml has not been run
+  ansible.builtin.assert:
+    that: httproute_crd.resources | length > 0
+    fail_msg: "The Gateway API is not installed. Run: cd ansible && ansible-playbook platform.yml"
+    quiet: true
+
+- name: Route http://{{ kibana_host }} through the Gateway
+  kubernetes.core.k8s:
+    state: present
+    src: "{{ elk_manifests_dir }}/kibana-route.yaml"
+
+- name: Wait until Kibana's API answers through the front door
+  ansible.builtin.uri:
+    url: "{{ kibana_api }}/api/status"
+    headers:
+      Host: "{{ kibana_host }}"
+    status_code: [200]
+  register: kibana_status
+  retries: 40
+  delay: 5
+  until: kibana_status.status == 200
+
+# ------------------------------------------------------------------ dashboard
+
+- name: Check for the dashboard export in the repository
+  ansible.builtin.stat:
+    path: "{{ kibana_dashboard_file }}"
+  register: dashboard_file
+
+- name: Import the dashboard (overwrites the copy in Kibana with the one in Git)
+  ansible.builtin.uri:
+    url: "{{ kibana_api }}/api/saved_objects/_import?overwrite=true"
+    method: POST
+    headers:
+      Host: "{{ kibana_host }}"
+      kbn-xsrf: "true"
+    body_format: form-multipart
+    body:
+      file:
+        filename: "{{ kibana_dashboard_file }}"
+        mime_type: application/ndjson
+  register: dashboard_import
+  changed_when: false
+  failed_when: dashboard_import.status != 200 or not (dashboard_import.json.success | default(false))
+  when: dashboard_file.stat.exists
+
+# ------------------------------------------------------------------ alerting
+
+- name: Data view for the alert documents ("MediGuard alerts" in Discover)
+  ansible.builtin.uri:
+    url: "{{ kibana_api }}/api/data_views/data_view/{{ alert_index }}"
+    headers:
+      Host: "{{ kibana_host }}"
+    status_code: [200, 404]
+  register: alert_data_view
+
+- name: Create the "MediGuard alerts" data view
+  ansible.builtin.uri:
+    url: "{{ kibana_api }}/api/data_views/data_view"
+    method: POST
+    headers:
+      Host: "{{ kibana_host }}"
+      kbn-xsrf: "true"
+    body_format: json
+    body:
+      data_view:
+        id: "{{ alert_index }}"
+        name: MediGuard alerts
+        title: "{{ alert_index }}*"
+        timeFieldName: "@timestamp"
+  changed_when: true
+  when: alert_data_view.status == 404
+
+- name: List the alert connectors
+  ansible.builtin.uri:
+    url: "{{ kibana_api }}/api/actions/connectors"
+    headers:
+      Host: "{{ kibana_host }}"
+  register: connectors
+
+# An "index" connector writes each alert as a document into Elasticsearch: it
+# needs no mail server and the alerts show up in Kibana next to the logs.
+- name: Create the alert connector (writes alerts to the {{ alert_index }} index)
+  ansible.builtin.uri:
+    url: "{{ kibana_api }}/api/actions/connector"
+    method: POST
+    headers:
+      Host: "{{ kibana_host }}"
+      kbn-xsrf: "true"
+    body_format: json
+    body:
+      name: "{{ alert_connector_name }}"
+      connector_type_id: .index
+      config:
+        index: "{{ alert_index }}"
+        refresh: true
+        executionTimeField: "@timestamp"
+  register: new_connector
+  changed_when: true
+  when: connectors.json | selectattr('name', 'equalto', alert_connector_name) | list | length == 0
+
+- name: Remember the connector id
+  ansible.builtin.set_fact:
+    alert_connector_id: "{{ new_connector.json.id if (new_connector.json is defined) else (connectors.json | selectattr('name', 'equalto', alert_connector_name) | first).id }}"
+
+- name: Look up the MediGuard alert rules
+  ansible.builtin.uri:
+    url: "{{ kibana_api }}/api/alerting/rules/_find?per_page=100&filter=alert.attributes.tags:mediguard"
+    headers:
+      Host: "{{ kibana_host }}"
+  register: existing_rules
+
+# Elasticsearch-query rules over the parsed access logs. The {{ }} placeholders
+# in the action documents are Kibana's own (Mustache), so they are marked
+# !unsafe to stop Ansible from expanding them.
+- name: Define the alert rules
+  ansible.builtin.set_fact:
+    alert_rules:
+      - name: "MediGuard: API server errors"
+        description: Any HTTP 5xx from the API in the last 5 minutes (database or code failure)
+        query:
+          bool:
+            filter:
+              - term: { "tags.keyword": access_log }
+              - range: { "mediguard.status": { gte: 500 } }
+        threshold: 0
+        window: 5
+      - name: "MediGuard: possible patient-record enumeration"
+        description: More than 20 requests for unknown patient records within 1 minute
+        query:
+          bool:
+            filter:
+              - term: { "tags.keyword": access_log }
+              - term: { "mediguard.status": 404 }
+              - prefix: { "mediguard.ep.keyword": /patients/ }
+        threshold: 20
+        window: 1
+    alert_document:
+      rule: !unsafe "{{rule.name}}"
+      message: !unsafe "{{context.message}}"
+      matched_requests: !unsafe "{{context.value}}"
+
+- name: Create or update each alert rule
+  ansible.builtin.uri:
+    url: >-
+      {{ kibana_api }}/api/alerting/rule{{ '' if found | length == 0 else '/' ~ (found | first).id }}
+    method: "{{ 'POST' if found | length == 0 else 'PUT' }}"
+    headers:
+      Host: "{{ kibana_host }}"
+      kbn-xsrf: "true"
+    body_format: json
+    # Built as one expression so numbers stay numbers and esQuery stays a
+    # JSON string, as the Kibana API expects.
+    body: "{{ (rule_common | combine(create_only if found | length == 0 else {})) | to_json }}"
+  vars:
+    found: "{{ existing_rules.json.data | selectattr('name', 'equalto', item.name) | list }}"
+    create_only:
+      rule_type_id: .es-query
+      consumer: stackAlerts
+    rule_common: >-
+      {{ {
+        'name': item.name,
+        'tags': ['mediguard'],
+        'schedule': {'interval': '1m'},
+        'params': {
+          'searchType': 'esQuery',
+          'index': ['mediguard-logs-*'],
+          'timeField': '@timestamp',
+          'esQuery': ({'query': item.query} | to_json),
+          'size': 0,
+          'threshold': [item.threshold | int],
+          'thresholdComparator': '>',
+          'timeWindowSize': item.window | int,
+          'timeWindowUnit': 'm'
+        },
+        'actions': [{
+          'id': alert_connector_id,
+          'group': 'query matched',
+          'params': {'documents': [alert_document | combine({'description': item.description})]},
+          'frequency': {'summary': false, 'notify_when': 'onActiveAlert', 'throttle': none}
+        }]
+      } }}
+  loop: "{{ alert_rules }}"
+  loop_control:
+    label: "{{ item.name }}"
+  changed_when: found | length == 0
+
+# ------------------------------------------------------------------ self-test
+
+- name: Count alert documents before the test
+  ansible.builtin.command:
+    argv: [kubectl, exec, -n, "{{ elk_namespace }}", deploy/elasticsearch, --, curl, -s, "localhost:9200/{{ alert_index }}/_count"]
+  register: alerts_before
+  changed_when: false
+  when: elk_alert_selftest | bool
+
+- name: "Self-test: request 30 patient records that do not exist"
+  ansible.builtin.uri:
+    url: "{{ app_api }}/patients/{{ 990000000 + item }}"
+    headers:
+      Host: "{{ app_host }}"
+    status_code: [404]
+  loop: "{{ range(1, 31) | list }}"
+  loop_control:
+    label: "request {{ item }}"
+  when: elk_alert_selftest | bool
+
+- name: "Self-test: wait for the enumeration alert (the rule runs every minute)"
+  ansible.builtin.command:
+    argv: [kubectl, exec, -n, "{{ elk_namespace }}", deploy/elasticsearch, --, curl, -s, "localhost:9200/{{ alert_index }}/_count"]
+  register: alerts_after
+  changed_when: false
+  retries: 24
+  delay: 10
+  until: >-
+    (alerts_after.stdout | from_json).count | default(0) | int >
+    (alerts_before.stdout | from_json).count | default(0) | int
+  when: elk_alert_selftest | bool
+
+- name: Alerting status
+  ansible.builtin.debug:
+    msg:
+      - "Rules: {{ alert_rules | map(attribute='name') | join(' | ') }}"
+      - "Alerts are written to the '{{ alert_index }}' index (Kibana: Discover -> MediGuard alerts)"
+      - >-
+        {{ 'Self-test: enumeration alert fired (' ~ ((alerts_after.stdout | from_json).count | default(0)) ~ ' alert documents)'
+           if (elk_alert_selftest | bool) else 'Self-test skipped' }}

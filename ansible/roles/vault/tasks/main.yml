@@ -42,6 +42,7 @@
     body: { secret_shares: 1, secret_threshold: 1 }
   register: vault_init_result
   when: not vault_init_status.json.initialized
+  changed_when: true      # a write to Vault: report it as a change
   no_log: true
 
 - name: Save the unseal key and root token to {{ vault_init_file }} (0600)
@@ -71,6 +72,7 @@
     body_format: json
     body: { key: "{{ vault_unseal_key }}" }
   when: vault_seal.json.sealed
+  changed_when: true      # a write to Vault: report it as a change
   no_log: true
 
 # ---------- 4. secrets engine ----------
@@ -90,6 +92,7 @@
     body: { type: kv, options: { version: "2" } }
     status_code: [200, 204]
   when: "'secret/' not in (vault_mounts.json.data | default(vault_mounts.json))"
+  changed_when: true      # a write to Vault: report it as a change
   no_log: true
 
 # ---------- 5. least-privilege deploy access ----------
@@ -130,6 +133,7 @@
       display_name: mediguard-deploy
   register: vault_new_deploy_token
   when: vault_deploy_token_check.status != 200
+  changed_when: true      # a write to Vault: report it as a change
   no_log: true
 
 - name: Save the deploy token to {{ vault_deploy_token_file }} (0600)
@@ -210,6 +214,7 @@
         password: "{{ vault_new_db_password }}"
         database: "{{ db_name }}"
   when: vault_rotate | bool
+  changed_when: true      # a write to Vault: report it as a change
   no_log: true
 
 # ---------- 7. sync to Kubernetes and roll the API ----------

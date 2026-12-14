@@ -1,3 +1,28 @@
 elk_namespace: logging
 elk_manifests_dir: "{{ playbook_dir }}/../elk"
 elk_rollout_timeout: 600s     # first start pulls ~3 GB of Elastic images
+
+# Kibana alerting needs a fixed encryption key for the secrets it stores
+# (connector settings, rule API keys). It is generated once, kept outside Git
+# and the repo in the private folder, and handed to Kibana as a Secret.
+elk_local_dir: "{{ lookup('ansible.builtin.env', 'HOME') }}/.mediguard"
+kibana_encryption_key_file: "{{ elk_local_dir }}/kibana-encryption-key"
+
+# Kibana is reached through the edge proxy and the Gateway (platform.yml), so
+# the role does not depend on a port-forward or on the hosts file.
+kibana_api: http://127.0.0.1
+kibana_host: kibana.local
+app_api: http://127.0.0.1
+app_host: mediguard.local
+
+# The dashboard, kept as code. Exported from Kibana (Stack Management ->
+# Saved objects -> Export) and imported on every run.
+kibana_dashboard_file: "{{ elk_manifests_dir }}/kibana/mediguard-dashboard.ndjson"
+
+# Alerting: matches are written as documents to this index (index connector),
+# visible in Kibana as the "MediGuard alerts" data view.
+alert_index: mediguard-alerts
+alert_connector_name: MediGuard alert log
+# Prove the alerting path on every run: send a burst of requests for patient
+# records that do not exist and wait for the enumeration alert to fire.
+elk_alert_selftest: true
